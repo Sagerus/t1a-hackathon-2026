@@ -1,4 +1,5 @@
 import os
+import re
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -18,3 +19,38 @@ JIRA_API_TOKEN = os.environ["JIRA_API_TOKEN"]
 # Scheduler
 REMINDER_HOUR = int(os.environ.get("REMINDER_HOUR", "9"))
 REMINDER_MINUTE = int(os.environ.get("REMINDER_MINUTE", "0"))
+
+_ENV_PATH = os.path.join(os.path.dirname(__file__), ".env")
+
+
+def _env_key(slack_user_id: str) -> str:
+    return f"JIRA_EMAIL_OVERRIDE_{slack_user_id}"
+
+
+def get_jira_email_override(slack_user_id: str) -> str:
+    """Return the saved Jira email override for a Slack user, or empty string."""
+    return os.environ.get(_env_key(slack_user_id), "")
+
+
+def set_jira_email_override(slack_user_id: str, email: str) -> None:
+    """Save a Jira email override for a Slack user to .env and os.environ."""
+    key = _env_key(slack_user_id)
+    os.environ[key] = email
+
+    try:
+        with open(_ENV_PATH, "r") as f:
+            content = f.read()
+
+        pattern = re.compile(rf"^{re.escape(key)}=.*$", re.MULTILINE)
+        new_line = f"{key}={email}"
+
+        if pattern.search(content):
+            content = pattern.sub(new_line, content)
+        else:
+            content = content.rstrip("\n") + f"\n\n# Jira email overrides\n{new_line}\n"
+
+        with open(_ENV_PATH, "w") as f:
+            f.write(content)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).warning("Could not write to .env: %s", e)
