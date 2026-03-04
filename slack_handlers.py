@@ -8,7 +8,8 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from agent import run_agent, run_agent_confirm
-from db import get_user, upsert_user
+from db import get_user, upsert_user, update_user_reminder
+from scheduler import schedule_user_reminder
 
 logger = logging.getLogger(__name__)
 
@@ -33,9 +34,18 @@ def register_handlers(app: App):
         if not text:
             return
 
+        logger.info(
+            "Processing DM text: %r (lower: %r)", text, text.lower()
+        )
+
         # Check for registration command
         if text.lower().startswith("register "):
             _handle_register(text, slack_user_id, say)
+            return
+
+        # Check for reminder command
+        if text.lower().startswith("reminder"):
+            _handle_reminder(text, slack_user_id, say)
             return
 
         # Look up user's Jira account
@@ -145,4 +155,46 @@ def _handle_register(text: str, slack_user_id: str, say):
     display_name = rest[1] if len(rest) > 1 else ""
 
     upsert_user(slack_user_id, jira_account_id, display_name)
+    # Schedule default reminder for newly registered user
+    from config import REMINDER_HOUR, REMINDER_MINUTE
+    schedule_user_reminder(slack_user_id, REMINDER_HOUR, REMINDER_MINUTE)
     say(f"Registered! Jira account `{jira_account_id}` linked to your Slack account.")
+
+
+def _handle_reminder(text: str, slack_user_id: str, say):
+    user = get_user(slack_user_id)
+    if not user:
+        say(
+            "You need to register first. "
+            "Use: `register <jira-account-id>`"
+        )
+        return
+
+    tokens = text.split(maxsplit=1)
+    if len(tokens) < 2 or not tokens[1].strip():
+        say("Usage: `reminder HH:MM` (e.g., `reminder 17:30`)")
+        return
+
+    time_str = tokens[1].strip()
+    parts = time_str.split(":")
+    if len(parts) != 2:
+        say("Usage: `reminder HH:MM` (e.g., `reminder 17:30`)")
+        return
+
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1])
+    except ValueError:
+        say("Usage: `reminder HH:MM` (e.g., `reminder 17:30`)")
+        return
+
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        say("Invalid time. Hours must be 0-23, minutes 0-59.")
+        return
+
+    update_user_reminder(slack_user_id, hour, minute)
+    schedule_user_reminder(slack_user_id, hour, minute)
+    say(
+        f"Got it! I'll remind you to log your time every day "
+        f"at *{hour:02d}:{minute:02d}*."
+    )
