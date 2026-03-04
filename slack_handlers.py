@@ -1,16 +1,95 @@
 """Slack Bolt event and action handlers."""
 
 import asyncio
-import json
 import logging
 
+import requests
 from slack_bolt import App
-from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from agent import run_agent, run_agent_confirm
 from db import get_user, upsert_user
+import config
 
 logger = logging.getLogger(__name__)
+
+
+def _lookup_jira_account(email: str) -> tuple[str, str]:
+    """Search Jira for a user by email. Returns (account_id, display_name) or ('', '')."""
+    try:
+        resp = requests.get(
+            f"{config.JIRA_URL}/rest/api/3/user/search",
+            params={"query": email},
+            auth=(config.JIRA_USERNAME, config.JIRA_API_TOKEN),
+            headers={"Accept": "application/json"},
+        )
+        if resp.ok:
+            users = resp.json()
+            if users:
+                user = users[0]
+                return user.get("accountId", ""), user.get("displayName", "")
+    except Exception:
+        logger.exception("Failed to look up Jira account for %s", email)
+    return "", ""
+
+
+def _auto_register(slack_user_id: str, client) -> dict | None:
+    """Try to auto-register a Slack user by finding their Jira account via email.
+
+    Checks for a manual override in .env first, then falls back to Slack profile email.
+    """
+    # Check for manually set override email first
+    email = config.get_jira_email_override(slack_user_id)
+
+    if not email:
+        try:
+            info = client.users_info(user=slack_user_id)
+            email = info["user"]["profile"].get("email", "")
+        except Exception:
+            logger.exception("Failed to get Slack user info for %s", slack_user_id)
+            return None
+
+    if not email:
+        return None
+
+    account_id, display_name = _lookup_jira_account(email)
+    if not account_id:
+        return None
+
+    upsert_user(slack_user_id, account_id, display_name)
+    logger.info("Auto-registered %s -> Jira %s (%s) via %s", slack_user_id, account_id, display_name, email)
+    return {"jira_account_id": account_id, "jira_display_name": display_name}
+
+
+def _extract_email(raw: str) -> str:
+    """Strip Slack's mailto formatting: <mailto:foo@bar.com|foo@bar.com> -> foo@bar.com"""
+    import re
+    match = re.match(r"<mailto:([^|>]+)[|>]", raw.strip())
+    return match.group(1) if match else raw.strip()
+
+
+def _handle_set_jira(text: str, slack_user_id: str, client, say) -> None:
+    """Handle 'set-jira <email>' command — save override and re-register."""
+    parts = text.strip().split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        say("Использование: `set-jira <email>` — укажи email, под которым ты зарегистрирован в Jira.")
+        return
+
+    email = _extract_email(parts[1])
+
+    account_id, display_name = _lookup_jira_account(email)
+    if not account_id:
+        say(
+            f"Не удалось найти аккаунт Jira с email `{email}`.\n"
+            "Проверь правильность адреса и попробуй снова."
+        )
+        return
+
+    config.set_jira_email_override(slack_user_id, email)
+    upsert_user(slack_user_id, account_id, display_name)
+    say(
+        f"Готово! Теперь твой Jira-аккаунт: *{display_name}* (`{account_id}`)\n"
+        f"Email сохранён в конфиге: `{email}`"
+    )
 
 
 def register_handlers(app: App):
@@ -33,34 +112,35 @@ def register_handlers(app: App):
         if not text:
             return
 
-        # Check for registration command
-        if text.lower().startswith("register "):
-            _handle_register(text, slack_user_id, say)
+        # Handle set-jira command
+        if text.lower().startswith("set-jira "):
+            _handle_set_jira(text, slack_user_id, client, say)
             return
 
-        # Look up user's Jira account
+        # Look up user's Jira account, auto-register if not found
         user = get_user(slack_user_id)
-        jira_account_id = user["jira_account_id"] if user else ""
-
         if not user:
-            say(
-                "I don't have your Jira account linked yet. "
-                "Please register with: `register <your-jira-account-id>`\n"
-                "You can find your account ID in your Jira profile URL."
-            )
-            return
+            user = _auto_register(slack_user_id, client)
+            if not user:
+                say(
+                    "Не удалось автоматически найти ваш аккаунт Jira по email из Slack.\n"
+                    "Укажите вручную: `set-jira <ваш-jira-email>`"
+                )
+                return
+
+        jira_account_id = user["jira_account_id"]
+        slack_channel_id = event["channel"]
 
         # Run the agent (blocking in a thread since Bolt uses sync handlers)
         try:
             result = asyncio.get_event_loop().run_until_complete(
-                run_agent(text, slack_user_id, jira_account_id)
+                run_agent(text, slack_user_id, jira_account_id, slack_channel_id)
             )
         except RuntimeError:
-            # No event loop running, create one
             loop = asyncio.new_event_loop()
             try:
                 result = loop.run_until_complete(
-                    run_agent(text, slack_user_id, jira_account_id)
+                    run_agent(text, slack_user_id, jira_account_id, slack_channel_id)
                 )
             finally:
                 loop.close()
@@ -77,10 +157,11 @@ def register_handlers(app: App):
         user = get_user(slack_user_id)
         jira_account_id = user["jira_account_id"] if user else ""
 
+        channel = body["channel"]["id"]
+        ts = body["message"]["ts"]
+
         # Update the message to show processing
         try:
-            channel = body["channel"]["id"]
-            ts = body["message"]["ts"]
             app.client.chat_update(
                 channel=channel,
                 ts=ts,
@@ -97,13 +178,13 @@ def register_handlers(app: App):
 
         try:
             result = asyncio.get_event_loop().run_until_complete(
-                run_agent_confirm(entries_json, slack_user_id, jira_account_id)
+                run_agent_confirm(entries_json, slack_user_id, jira_account_id, channel)
             )
         except RuntimeError:
             loop = asyncio.new_event_loop()
             try:
                 result = loop.run_until_complete(
-                    run_agent_confirm(entries_json, slack_user_id, jira_account_id)
+                    run_agent_confirm(entries_json, slack_user_id, jira_account_id, channel)
                 )
             finally:
                 loop.close()
@@ -132,17 +213,3 @@ def register_handlers(app: App):
             )
         except Exception:
             logger.exception("Failed to update cancel message")
-
-
-def _handle_register(text: str, slack_user_id: str, say):
-    parts = text.split(maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip():
-        say("Usage: `register <jira-account-id>` (optionally: `register <jira-account-id> <display-name>`)")
-        return
-
-    rest = parts[1].strip().split(maxsplit=1)
-    jira_account_id = rest[0]
-    display_name = rest[1] if len(rest) > 1 else ""
-
-    upsert_user(slack_user_id, jira_account_id, display_name)
-    say(f"Registered! Jira account `{jira_account_id}` linked to your Slack account.")

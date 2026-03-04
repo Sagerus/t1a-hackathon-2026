@@ -30,14 +30,17 @@ When a user describes their work:
 - If you can't find a matching Jira issue, ask the user to clarify
 - Be concise and helpful in your responses
 - If the user's message isn't about time logging, respond conversationally but remind them you're here to help log time
+- Always pass the `channel_id` (from context "Slack channel ID") to `confirm_time_entries` and `send_slack_message` tools so messages stay in the same conversation
 """
 
 
-async def run_agent(user_message: str, slack_user_id: str, jira_account_id: str = "") -> str:
+async def run_agent(user_message: str, slack_user_id: str, jira_account_id: str = "", slack_channel_id: str = "") -> str:
     """Run the Claude agent with the user's message and return the text response."""
     context = f"Slack user ID: {slack_user_id}"
     if jira_account_id:
         context += f"\nJira account ID: {jira_account_id}"
+    if slack_channel_id:
+        context += f"\nSlack channel ID: {slack_channel_id}"
 
     full_prompt = f"{context}\n\nUser message: {user_message}"
 
@@ -71,11 +74,13 @@ async def run_agent(user_message: str, slack_user_id: str, jira_account_id: str 
     return result_text
 
 
-async def run_agent_confirm(entries_json: str, slack_user_id: str, jira_account_id: str = "") -> str:
+async def run_agent_confirm(entries_json: str, slack_user_id: str, jira_account_id: str = "", slack_channel_id: str = "") -> str:
     """Run the agent to actually log the confirmed worklogs."""
     context = f"Slack user ID: {slack_user_id}"
     if jira_account_id:
         context += f"\nJira account ID: {jira_account_id}"
+    if slack_channel_id:
+        context += f"\nSlack channel ID: {slack_channel_id}"
 
     prompt = (
         f"{context}\n\n"
