@@ -20,10 +20,18 @@ def init_db():
             slack_user_id TEXT PRIMARY KEY,
             jira_account_id TEXT NOT NULL,
             jira_display_name TEXT DEFAULT '',
-            timezone TEXT DEFAULT 'UTC'
+            timezone TEXT DEFAULT 'UTC',
+            reminder_hour INTEGER DEFAULT 9,
+            reminder_minute INTEGER DEFAULT 0
         )
         """
     )
+    # Migration for existing DBs
+    for col, default in [("reminder_hour", "9"), ("reminder_minute", "0")]:
+        try:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {col} INTEGER DEFAULT {default}")
+        except sqlite3.OperationalError:
+            pass  # column already exists
     conn.commit()
     conn.close()
 
@@ -43,14 +51,24 @@ def upsert_user(slack_user_id: str, jira_account_id: str, jira_display_name: str
     conn = _get_conn()
     conn.execute(
         """
-        INSERT INTO users (slack_user_id, jira_account_id, jira_display_name, timezone)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO users (slack_user_id, jira_account_id, jira_display_name, timezone, reminder_hour, reminder_minute)
+        VALUES (?, ?, ?, ?, 9, 0)
         ON CONFLICT(slack_user_id) DO UPDATE SET
             jira_account_id = excluded.jira_account_id,
             jira_display_name = excluded.jira_display_name,
             timezone = excluded.timezone
         """,
         (slack_user_id, jira_account_id, jira_display_name, timezone),
+    )
+    conn.commit()
+    conn.close()
+
+
+def update_user_reminder(slack_user_id: str, hour: int, minute: int):
+    conn = _get_conn()
+    conn.execute(
+        "UPDATE users SET reminder_hour = ?, reminder_minute = ? WHERE slack_user_id = ?",
+        (hour, minute, slack_user_id),
     )
     conn.commit()
     conn.close()

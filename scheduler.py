@@ -1,4 +1,4 @@
-"""APScheduler daily reminder job."""
+"""APScheduler daily reminder jobs (per-user)."""
 
 import logging
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -17,32 +17,54 @@ def start_scheduler(slack_client):
     _slack_client = slack_client
 
     _scheduler = BackgroundScheduler()
-    _scheduler.add_job(
-        _send_reminders,
-        "cron",
-        hour=config.REMINDER_HOUR,
-        minute=config.REMINDER_MINUTE,
-        id="daily_reminder",
-    )
     _scheduler.start()
-    logger.info("Scheduler started: daily reminder at %02d:%02d", config.REMINDER_HOUR, config.REMINDER_MINUTE)
 
-
-def _send_reminders():
+    # Create a job for each registered user
     users = get_all_users()
-    logger.info("Sending daily reminders to %d users", len(users))
-
     for user in users:
-        try:
-            conv = _slack_client.conversations_open(users=[user["slack_user_id"]])
-            channel = conv["channel"]["id"]
-            _slack_client.chat_postMessage(
-                channel=channel,
-                text=(
-                    "Hey! Don't forget to log your time today.\n"
-                    "Just tell me what you worked on, e.g.:\n"
-                    "> 2h on PROJ-123 fixing login bug, 1h code review"
-                ),
-            )
-        except Exception:
-            logger.exception("Failed to send reminder to %s", user["slack_user_id"])
+        hour = user.get("reminder_hour") if user.get("reminder_hour") is not None else config.REMINDER_HOUR
+        minute = user.get("reminder_minute") if user.get("reminder_minute") is not None else config.REMINDER_MINUTE
+        schedule_user_reminder(user["slack_user_id"], hour, minute)
+
+    logger.info("Scheduler started with %d per-user reminder jobs", len(users))
+
+
+def schedule_user_reminder(slack_user_id: str, hour: int, minute: int):
+    """Add or replace a reminder job for a single user."""
+    job_id = f"reminder_{slack_user_id}"
+    # Remove existing job if present
+    if _scheduler.get_job(job_id):
+        _scheduler.remove_job(job_id)
+    _scheduler.add_job(
+        _send_reminder_to_user,
+        "cron",
+        hour=hour,
+        minute=minute,
+        id=job_id,
+        args=[slack_user_id],
+    )
+    logger.info("Scheduled reminder for %s at %02d:%02d", slack_user_id, hour, minute)
+
+
+def remove_user_reminder(slack_user_id: str):
+    """Remove a user's reminder job."""
+    job_id = f"reminder_{slack_user_id}"
+    if _scheduler and _scheduler.get_job(job_id):
+        _scheduler.remove_job(job_id)
+        logger.info("Removed reminder for %s", slack_user_id)
+
+
+def _send_reminder_to_user(slack_user_id: str):
+    try:
+        conv = _slack_client.conversations_open(users=[slack_user_id])
+        channel = conv["channel"]["id"]
+        _slack_client.chat_postMessage(
+            channel=channel,
+            text=(
+                "Hey! Don't forget to log your time today.\n"
+                "Just tell me what you worked on, e.g.:\n"
+                "> 2h on PROJ-123 fixing login bug, 1h code review"
+            ),
+        )
+    except Exception:
+        logger.exception("Failed to send reminder to %s", slack_user_id)
