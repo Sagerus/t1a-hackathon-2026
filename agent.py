@@ -1,0 +1,113 @@
+"""Claude Agent SDK setup with MCP servers for Jira + custom tools."""
+
+from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, TextBlock
+import config
+from tools import custom_tools_server
+
+AGENT_SYSTEM_PROMPT = """\
+You are Jibot, a friendly time-logging assistant that helps users log their work hours to Jira.
+
+When a user describes their work:
+
+1. **Parse** their message into one or more time entries. Each entry needs:
+   - Duration (e.g., "2h" = 7200s, "30min" = 1800s, "1.5h" = 5400s, "1h30m" = 5400s)
+   - Description of the work done
+   - Optional: explicit Jira issue key (e.g., PROJ-123)
+
+2. **Search Jira** for matching issues:
+   - If the user mentions an explicit issue key (e.g., PROJ-123), use `jira_get_issue` to fetch it
+   - For vague descriptions, use `jira_search` with JQL to find relevant recent issues assigned to the user
+   - Example JQL: `assignee = "{jira_account_id}" AND updated >= -14d ORDER BY updated DESC`
+
+3. **Present a summary** using `confirm_time_entries` with Block Kit formatting showing:
+   - Each entry: issue key, summary, duration, description
+   - Confirm / Cancel buttons
+
+4. **When confirmed** (you'll receive a follow-up message), use `log_jira_worklog` for each entry.
+
+**Important rules:**
+- Always confirm with the user before logging worklogs
+- If you can't find a matching Jira issue, ask the user to clarify
+- Be concise and helpful in your responses
+- If the user's message isn't about time logging, respond conversationally but remind them you're here to help log time
+"""
+
+
+async def run_agent(user_message: str, slack_user_id: str, jira_account_id: str = "") -> str:
+    """Run the Claude agent with the user's message and return the text response."""
+    context = f"Slack user ID: {slack_user_id}"
+    if jira_account_id:
+        context += f"\nJira account ID: {jira_account_id}"
+
+    full_prompt = f"{context}\n\nUser message: {user_message}"
+
+    options = ClaudeAgentOptions(
+        system_prompt=AGENT_SYSTEM_PROMPT,
+        mcp_servers={
+            "jira": {
+                "command": "uvx",
+                "args": ["mcp-atlassian", "--jira-url", config.JIRA_URL],
+                "env": {
+                    "JIRA_URL": config.JIRA_URL,
+                    "JIRA_USERNAME": config.JIRA_USERNAME,
+                    "JIRA_API_TOKEN": config.JIRA_API_TOKEN,
+                },
+            },
+            "jibot-tools": custom_tools_server,
+        },
+        max_turns=10,
+        permission_mode="bypassPermissions",
+    )
+
+    result_text = ""
+    async with ClaudeSDKClient(options=options) as client:
+        await client.query(full_prompt)
+        async for message in client.receive_response():
+            if isinstance(message, AssistantMessage):
+                for block in message.content:
+                    if isinstance(block, TextBlock):
+                        result_text += block.text
+
+    return result_text
+
+
+async def run_agent_confirm(entries_json: str, slack_user_id: str, jira_account_id: str = "") -> str:
+    """Run the agent to actually log the confirmed worklogs."""
+    context = f"Slack user ID: {slack_user_id}"
+    if jira_account_id:
+        context += f"\nJira account ID: {jira_account_id}"
+
+    prompt = (
+        f"{context}\n\n"
+        f"The user has CONFIRMED the following time entries. "
+        f"Please log each one using log_jira_worklog now:\n{entries_json}"
+    )
+
+    options = ClaudeAgentOptions(
+        system_prompt=AGENT_SYSTEM_PROMPT,
+        mcp_servers={
+            "jira": {
+                "command": "uvx",
+                "args": ["mcp-atlassian", "--jira-url", config.JIRA_URL],
+                "env": {
+                    "JIRA_URL": config.JIRA_URL,
+                    "JIRA_USERNAME": config.JIRA_USERNAME,
+                    "JIRA_API_TOKEN": config.JIRA_API_TOKEN,
+                },
+            },
+            "jibot-tools": custom_tools_server,
+        },
+        max_turns=10,
+        permission_mode="bypassPermissions",
+    )
+
+    result_text = ""
+    async with ClaudeSDKClient(options=options) as client:
+        await client.query(prompt)
+        async for message in client.receive_response():
+            if isinstance(message, AssistantMessage):
+                for block in message.content:
+                    if isinstance(block, TextBlock):
+                        result_text += block.text
+
+    return result_text

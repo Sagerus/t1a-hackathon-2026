@@ -1,0 +1,148 @@
+"""Slack Bolt event and action handlers."""
+
+import asyncio
+import json
+import logging
+
+from slack_bolt import App
+from slack_bolt.adapter.socket_mode import SocketModeHandler
+
+from agent import run_agent, run_agent_confirm
+from db import get_user, upsert_user
+
+logger = logging.getLogger(__name__)
+
+
+def register_handlers(app: App):
+    """Register all Slack event and action handlers on the Bolt app."""
+
+    @app.event({"type": "message", "subtype": None})
+    def handle_dm(event, say, client):
+        logger.info("Received message event: %s", event)
+
+        # Only handle DMs (im channel type)
+        if event.get("channel_type") != "im":
+            return
+        # Ignore bot messages
+        if event.get("bot_id"):
+            return
+
+        slack_user_id = event["user"]
+        text = event.get("text", "").strip()
+
+        if not text:
+            return
+
+        # Check for registration command
+        if text.lower().startswith("register "):
+            _handle_register(text, slack_user_id, say)
+            return
+
+        # Look up user's Jira account
+        user = get_user(slack_user_id)
+        jira_account_id = user["jira_account_id"] if user else ""
+
+        if not user:
+            say(
+                "I don't have your Jira account linked yet. "
+                "Please register with: `register <your-jira-account-id>`\n"
+                "You can find your account ID in your Jira profile URL."
+            )
+            return
+
+        # Run the agent (blocking in a thread since Bolt uses sync handlers)
+        try:
+            result = asyncio.get_event_loop().run_until_complete(
+                run_agent(text, slack_user_id, jira_account_id)
+            )
+        except RuntimeError:
+            # No event loop running, create one
+            loop = asyncio.new_event_loop()
+            try:
+                result = loop.run_until_complete(
+                    run_agent(text, slack_user_id, jira_account_id)
+                )
+            finally:
+                loop.close()
+
+        if result:
+            say(result)
+
+    @app.action("confirm_log")
+    def handle_confirm(ack, body, say):
+        ack()
+        slack_user_id = body["user"]["id"]
+        entries_json = body["actions"][0]["value"]
+
+        user = get_user(slack_user_id)
+        jira_account_id = user["jira_account_id"] if user else ""
+
+        # Update the message to show processing
+        try:
+            channel = body["channel"]["id"]
+            ts = body["message"]["ts"]
+            app.client.chat_update(
+                channel=channel,
+                ts=ts,
+                text="Logging your time entries...",
+                blocks=[
+                    {
+                        "type": "section",
+                        "text": {"type": "mrkdwn", "text": "Logging your time entries..."},
+                    }
+                ],
+            )
+        except Exception:
+            logger.exception("Failed to update confirmation message")
+
+        try:
+            result = asyncio.get_event_loop().run_until_complete(
+                run_agent_confirm(entries_json, slack_user_id, jira_account_id)
+            )
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            try:
+                result = loop.run_until_complete(
+                    run_agent_confirm(entries_json, slack_user_id, jira_account_id)
+                )
+            finally:
+                loop.close()
+
+        if result:
+            say(result)
+        else:
+            say("Time entries logged successfully!")
+
+    @app.action("cancel_log")
+    def handle_cancel(ack, body, say):
+        ack()
+        try:
+            channel = body["channel"]["id"]
+            ts = body["message"]["ts"]
+            app.client.chat_update(
+                channel=channel,
+                ts=ts,
+                text="Time logging cancelled.",
+                blocks=[
+                    {
+                        "type": "section",
+                        "text": {"type": "mrkdwn", "text": "Time logging cancelled."},
+                    }
+                ],
+            )
+        except Exception:
+            logger.exception("Failed to update cancel message")
+
+
+def _handle_register(text: str, slack_user_id: str, say):
+    parts = text.split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        say("Usage: `register <jira-account-id>` (optionally: `register <jira-account-id> <display-name>`)")
+        return
+
+    rest = parts[1].strip().split(maxsplit=1)
+    jira_account_id = rest[0]
+    display_name = rest[1] if len(rest) > 1 else ""
+
+    upsert_user(slack_user_id, jira_account_id, display_name)
+    say(f"Registered! Jira account `{jira_account_id}` linked to your Slack account.")
