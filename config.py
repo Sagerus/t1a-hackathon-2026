@@ -1,5 +1,4 @@
 import os
-import re
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -16,9 +15,6 @@ JIRA_URL = os.environ["JIRA_URL"]
 JIRA_USERNAME = os.environ["JIRA_USERNAME"]
 JIRA_API_TOKEN = os.environ["JIRA_API_TOKEN"]
 
-# Scheduler
-REMINDER_HOUR = int(os.environ.get("REMINDER_HOUR", "9"))
-REMINDER_MINUTE = int(os.environ.get("REMINDER_MINUTE", "0"))
 
 # Google Calendar (Service Account)
 GOOGLE_SA_KEY_PATH = os.environ.get("GOOGLE_SA_KEY_PATH", "")

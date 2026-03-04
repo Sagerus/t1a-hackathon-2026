@@ -14,6 +14,110 @@ import config
 
 logger = logging.getLogger(__name__)
 
+# In-memory onboarding state per user
+# values: "awaiting_email" | "awaiting_reminder"
+_onboarding_state: dict[str, str] = {}
+
+
+def _start_onboarding(slack_user_id: str, say) -> None:
+    """Step 1: Send welcome message and ask for Jira email."""
+    _onboarding_state[slack_user_id] = "awaiting_email"
+    say(
+        blocks=[
+            {
+                "type": "header",
+                "text": {"type": "plain_text", "text": "👋 Привет! Я Jibot"},
+            },
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": (
+                        "Помогу логировать время в Jira. Для начала нужно настроить аккаунт.\n\n"
+                        "*Введи email, под которым ты зарегистрирован в Jira:*"
+                    ),
+                },
+            },
+        ],
+        text="Привет! Я Jibot — введи свой Jira email для начала работы.",
+    )
+
+
+def _ask_reminder_time(slack_user_id: str, display_name: str, say) -> None:
+    """Step 2b: Ask whether user wants a daily reminder."""
+    _onboarding_state[slack_user_id] = "awaiting_reminder"
+    say(
+        blocks=[
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"✅ Аккаунт найден: *{display_name}*\n\n"
+                        "Хочешь получать ежедневное напоминание логировать время?"
+                    ),
+                },
+            },
+            {
+                "type": "actions",
+                "elements": [
+                    {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "Да, введу время"},
+                        "action_id": "onboarding_set_reminder",
+                    },
+                    {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "Пропустить"},
+                        "action_id": "onboarding_skip_reminder",
+                    },
+                ],
+            },
+        ],
+        text=f"Аккаунт найден: {display_name}. Хочешь настроить напоминание?",
+    )
+
+
+def _handle_onboarding_step(text: str, slack_user_id: str, say) -> None:
+    """Route onboarding message based on current state."""
+    state = _onboarding_state.get(slack_user_id)
+
+    if state == "awaiting_email":
+        email = _extract_email(text)
+        account_id, display_name = _lookup_jira_account(email)
+        if not account_id:
+            say(
+                f"Не удалось найти аккаунт Jira с email `{email}`.\n"
+                "Проверь правильность адреса и введи email ещё раз:"
+            )
+            return
+        upsert_user(slack_user_id, account_id, display_name)
+        logger.info("Onboarding: registered %s -> Jira %s (%s)", slack_user_id, account_id, display_name)
+        _ask_reminder_time(slack_user_id, display_name, say)
+
+    elif state == "awaiting_reminder":
+        # User typed a time manually (HH:MM)
+        parts = text.strip().split(":")
+        if len(parts) != 2:
+            say("Введи время в формате `HH:MM`, например: `09:00`")
+            return
+        try:
+            hour = int(parts[0])
+            minute = int(parts[1])
+        except ValueError:
+            say("Введи время в формате `HH:MM`, например: `09:00`")
+            return
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            say("Некорректное время. Часы: 0–23, минуты: 0–59.")
+            return
+        update_user_reminder(slack_user_id, hour, minute)
+        schedule_user_reminder(slack_user_id, hour, minute)
+        del _onboarding_state[slack_user_id]
+        say(
+            f"Всё готово! Буду напоминать логировать время каждый день в *{hour:02d}:{minute:02d}*.\n"
+            "Теперь можешь писать мне что логировать 🎉"
+        )
+
 
 def _lookup_jira_account(email: str) -> tuple[str, str]:
     """Search Jira for a user by email. Returns (account_id, display_name) or ('', '')."""
@@ -35,20 +139,13 @@ def _lookup_jira_account(email: str) -> tuple[str, str]:
 
 
 def _auto_register(slack_user_id: str, client) -> dict | None:
-    """Try to auto-register a Slack user by finding their Jira account via email.
-
-    Checks for a manual override in .env first, then falls back to Slack profile email.
-    """
-    # Check for manually set override email first
-    email = config.get_jira_email_override(slack_user_id)
-
-    if not email:
-        try:
-            info = client.users_info(user=slack_user_id)
-            email = info["user"]["profile"].get("email", "")
-        except Exception:
-            logger.exception("Failed to get Slack user info for %s", slack_user_id)
-            return None
+    """Try to auto-register a Slack user by finding their Jira account via Slack profile email."""
+    try:
+        info = client.users_info(user=slack_user_id)
+        email = info["user"]["profile"].get("email", "")
+    except Exception:
+        logger.exception("Failed to get Slack user info for %s", slack_user_id)
+        return None
 
     if not email:
         return None
@@ -69,15 +166,16 @@ def _extract_email(raw: str) -> str:
     return match.group(1) if match else raw.strip()
 
 
-def _handle_set_jira(text: str, slack_user_id: str, client, say) -> None:
-    """Handle 'set-jira <email>' command — save override and re-register."""
+
+
+
+def _handle_set_jira(text: str, slack_user_id: str, say):
     parts = text.strip().split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
         say("Использование: `set-jira <email>` — укажи email, под которым ты зарегистрирован в Jira.")
         return
 
     email = _extract_email(parts[1])
-
     account_id, display_name = _lookup_jira_account(email)
     if not account_id:
         say(
@@ -86,14 +184,8 @@ def _handle_set_jira(text: str, slack_user_id: str, client, say) -> None:
         )
         return
 
-    config.set_jira_email_override(slack_user_id, email)
     upsert_user(slack_user_id, account_id, display_name)
-    say(
-        f"Готово! Теперь твой Jira-аккаунт: *{display_name}* (`{account_id}`)\n"
-        f"Email сохранён в конфиге: `{email}`"
-    )
-
-
+    say(f"Готово! Твой Jira-аккаунт обновлён: *{display_name}* (`{account_id}`)")
 def register_handlers(app: App):
     """Register all Slack event and action handlers on the Bolt app."""
 
@@ -118,6 +210,11 @@ def register_handlers(app: App):
             "Processing DM text: %r (lower: %r)", text, text.lower()
         )
 
+        # Route to onboarding if user is in setup flow
+        if slack_user_id in _onboarding_state:
+            _handle_onboarding_step(text, slack_user_id, say)
+            return
+
         # Check for registration command
         if text.lower().startswith("register "):
             _handle_register(text, slack_user_id, say)
@@ -129,8 +226,8 @@ def register_handlers(app: App):
             return
 
         # Handle set-jira command
-        if text.lower().startswith("set-jira "):
-            _handle_set_jira(text, slack_user_id, client, say)
+        if text.lower().startswith("set-jira"):
+            _handle_set_jira(text, slack_user_id, say)
             return
 
         # Handle calendar command
@@ -144,11 +241,14 @@ def register_handlers(app: App):
         if not user:
             user = _auto_register(slack_user_id, client)
             if not user:
-                say(
-                    "Не удалось автоматически найти ваш аккаунт Jira по email из Slack.\n"
-                    "Укажите вручную: `set-jira <ваш-jira-email>`"
-                )
+                _start_onboarding(slack_user_id, say)
                 return
+            say(
+                f"👋 Привет! Я автоматически нашёл твой Jira-аккаунт: *{user['jira_display_name']}*.\n"
+                "Теперь можешь писать мне что логировать.\n"
+                "Чтобы настроить напоминание: `reminder HH:MM`, например: `reminder 09:00`\n"
+                "Если аккаунт определился неверно — смени его командой `set-jira <email>`"
+            )
 
         jira_account_id = user["jira_account_id"]
         google_calendar_id = user.get("google_calendar_id", "")
@@ -250,6 +350,24 @@ def register_handlers(app: App):
         except Exception:
             logger.exception("Failed to update cancel message")
 
+    @app.action("onboarding_set_reminder")
+    def handle_onboarding_set_reminder(ack, body, say):
+        ack()
+        slack_user_id = body["user"]["id"]
+        _onboarding_state[slack_user_id] = "awaiting_reminder"
+        say("Введи желаемое время напоминания в формате `HH:MM`, например: `09:00`")
+
+    @app.action("onboarding_skip_reminder")
+    def handle_onboarding_skip_reminder(ack, body, say):
+        ack()
+        slack_user_id = body["user"]["id"]
+        _onboarding_state.pop(slack_user_id, None)
+        say(
+            "Напоминания отключены. Настроить позже можно командой `reminder HH:MM`, "
+            "например: `reminder 17:30`\n\n"
+            "Всё готово! Теперь можешь писать мне что логировать 🎉"
+        )
+
 
 def _handle_register(text: str, slack_user_id: str, say):
     parts = text.split(maxsplit=1)
@@ -262,9 +380,6 @@ def _handle_register(text: str, slack_user_id: str, say):
     display_name = rest[1] if len(rest) > 1 else ""
 
     upsert_user(slack_user_id, jira_account_id, display_name)
-    # Schedule default reminder for newly registered user
-    from config import REMINDER_HOUR, REMINDER_MINUTE
-    schedule_user_reminder(slack_user_id, REMINDER_HOUR, REMINDER_MINUTE)
     say(f"Registered! Jira account `{jira_account_id}` linked to your Slack account.")
 
 
