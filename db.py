@@ -21,8 +21,8 @@ def init_db():
             jira_account_id TEXT NOT NULL,
             jira_display_name TEXT DEFAULT '',
             timezone TEXT DEFAULT 'UTC',
-            reminder_hour INTEGER DEFAULT 9,
-            reminder_minute INTEGER DEFAULT 0
+            reminder_hour INTEGER DEFAULT NULL,
+            reminder_minute INTEGER DEFAULT NULL
         )
         """
     )
@@ -52,7 +52,7 @@ def upsert_user(slack_user_id: str, jira_account_id: str, jira_display_name: str
     conn.execute(
         """
         INSERT INTO users (slack_user_id, jira_account_id, jira_display_name, timezone, reminder_hour, reminder_minute)
-        VALUES (?, ?, ?, ?, 9, 0)
+        VALUES (?, ?, ?, ?, NULL, NULL)
         ON CONFLICT(slack_user_id) DO UPDATE SET
             jira_account_id = excluded.jira_account_id,
             jira_display_name = excluded.jira_display_name,

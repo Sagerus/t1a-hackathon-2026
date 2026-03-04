@@ -4,7 +4,6 @@ import logging
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from db import get_all_users
-import config
 
 logger = logging.getLogger(__name__)
 
@@ -19,12 +18,13 @@ def start_scheduler(slack_client):
     _scheduler = BackgroundScheduler()
     _scheduler.start()
 
-    # Create a job for each registered user
+    # Create a job for each registered user that has a reminder set
     users = get_all_users()
     for user in users:
-        hour = user.get("reminder_hour") if user.get("reminder_hour") is not None else config.REMINDER_HOUR
-        minute = user.get("reminder_minute") if user.get("reminder_minute") is not None else config.REMINDER_MINUTE
-        schedule_user_reminder(user["slack_user_id"], hour, minute)
+        hour = user.get("reminder_hour")
+        minute = user.get("reminder_minute")
+        if hour is not None and minute is not None:
+            schedule_user_reminder(user["slack_user_id"], hour, minute)
 
     logger.info("Scheduler started with %d per-user reminder jobs", len(users))
 
