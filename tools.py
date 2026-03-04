@@ -75,6 +75,7 @@ async def log_jira_worklog(args):
 
 # We store a reference to the Slack client, set at startup from app.py
 _slack_client = None
+_current_channel = None
 
 
 def set_slack_client(client):
@@ -82,15 +83,21 @@ def set_slack_client(client):
     _slack_client = client
 
 
+def set_current_channel(channel: str):
+    global _current_channel
+    _current_channel = channel
+
+
 @tool(
     "send_slack_message",
     "Send a message to a Slack user via DM. Supports Block Kit blocks (JSON array) or plain text.",
-    {"slack_user_id": str, "text": str, "blocks": str},
+    {"slack_user_id": str, "text": str, "blocks": str, "channel_id": str},
 )
 async def send_slack_message(args):
     slack_user_id = args["slack_user_id"]
     text = args.get("text", "")
     blocks_raw = args.get("blocks", "")
+    channel_id = args.get("channel_id", "")
 
     if _slack_client is None:
         return {"content": [{"type": "text", "text": '{"error": "Slack client not initialized"}'}]}
@@ -102,11 +109,18 @@ async def send_slack_message(args):
         except json.JSONDecodeError:
             blocks = None
 
-    # Open a DM conversation
-    conv = _slack_client.conversations_open(users=[slack_user_id])
-    channel = conv["channel"]["id"]
+    # Use channel_id from context to avoid reopening/creating new conversations
+    if channel_id:
+        channel = channel_id
+    else:
+        conv = _slack_client.conversations_open(users=[slack_user_id])
+        channel = conv["channel"]["id"]
 
-    result = _slack_client.chat_postMessage(channel=channel, text=text, blocks=blocks)
+    kwargs = {"channel": channel, "text": text}
+    if blocks:
+        kwargs["blocks"] = blocks
+
+    result = _slack_client.chat_postMessage(**kwargs)
 
     return {
         "content": [
@@ -126,11 +140,12 @@ async def send_slack_message(args):
         "Present parsed time entries to the user for confirmation via Slack interactive message. "
         "entries_json is a JSON array of objects with keys: issue_key, summary, duration_seconds, comment."
     ),
-    {"slack_user_id": str, "entries_json": str},
+    {"slack_user_id": str, "entries_json": str, "channel_id": str},
 )
 async def confirm_time_entries(args):
     slack_user_id = args["slack_user_id"]
     entries = json.loads(args["entries_json"])
+    channel_id = args.get("channel_id", "")
 
     if _slack_client is None:
         return {"content": [{"type": "text", "text": '{"error": "Slack client not initialized"}'}]}
@@ -179,8 +194,13 @@ async def confirm_time_entries(args):
         }
     )
 
-    conv = _slack_client.conversations_open(users=[slack_user_id])
-    channel = conv["channel"]["id"]
+    # Use channel_id from context to avoid reopening/creating new conversations
+    if channel_id:
+        channel = channel_id
+    else:
+        conv = _slack_client.conversations_open(users=[slack_user_id])
+        channel = conv["channel"]["id"]
+
     result = _slack_client.chat_postMessage(
         channel=channel, text="Please confirm your time entries:", blocks=blocks
     )
