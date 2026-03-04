@@ -25,6 +25,12 @@ When a user describes their work:
 
 4. **When confirmed** (you'll receive a follow-up message), use `log_jira_worklog` for each entry.
 
+5. **Google Calendar integration** (when user has a linked calendar):
+   - If the user says something like "log my meetings from today" or "log my calendar", use `get_calendar_events` with their `google_calendar_id` and the relevant date
+   - Map each calendar event to a Jira issue (search by event title/description)
+   - Present the matched entries for confirmation as usual
+   - Skip all-day events and events with zero duration
+
 **Important rules:**
 - Always confirm with the user before logging worklogs
 - If you can't find a matching Jira issue, ask the user to clarify
@@ -34,13 +40,15 @@ When a user describes their work:
 """
 
 
-async def run_agent(user_message: str, slack_user_id: str, jira_account_id: str = "", slack_channel_id: str = "") -> str:
+async def run_agent(user_message: str, slack_user_id: str, jira_account_id: str = "", slack_channel_id: str = "", google_calendar_id: str = "") -> str:
     """Run the Claude agent with the user's message and return the text response."""
     context = f"Slack user ID: {slack_user_id}"
     if jira_account_id:
         context += f"\nJira account ID: {jira_account_id}"
     if slack_channel_id:
         context += f"\nSlack channel ID: {slack_channel_id}"
+    if google_calendar_id:
+        context += f"\nGoogle Calendar ID: {google_calendar_id}"
 
     full_prompt = f"{context}\n\nUser message: {user_message}"
 

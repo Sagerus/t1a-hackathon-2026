@@ -7,7 +7,7 @@ import requests
 from slack_bolt import App
 
 from agent import run_agent, run_agent_confirm
-from db import get_user, upsert_user, update_user_reminder
+from db import get_user, upsert_user, update_user_reminder, update_user_calendar
 from scheduler import schedule_user_reminder
 import config
 
@@ -230,6 +230,11 @@ def register_handlers(app: App):
             _handle_set_jira(text, slack_user_id, say)
             return
 
+        # Handle calendar command
+        if text.lower().startswith("calendar "):
+            _handle_calendar(text, slack_user_id, say)
+            return
+
         # Look up user's Jira account, auto-register if not found
 
         user = get_user(slack_user_id)
@@ -246,21 +251,35 @@ def register_handlers(app: App):
             )
 
         jira_account_id = user["jira_account_id"]
+        google_calendar_id = user.get("google_calendar_id", "")
         slack_channel_id = event["channel"]
+
+        # Post a processing message
+        processing_msg = client.chat_postMessage(
+            channel=slack_channel_id,
+            text=":hourglass_flowing_sand: Working on it...",
+        )
+        processing_ts = processing_msg["ts"]
 
         # Run the agent (blocking in a thread since Bolt uses sync handlers)
         try:
             result = asyncio.get_event_loop().run_until_complete(
-                run_agent(text, slack_user_id, jira_account_id, slack_channel_id)
+                run_agent(text, slack_user_id, jira_account_id, slack_channel_id, google_calendar_id)
             )
         except RuntimeError:
             loop = asyncio.new_event_loop()
             try:
                 result = loop.run_until_complete(
-                    run_agent(text, slack_user_id, jira_account_id, slack_channel_id)
+                    run_agent(text, slack_user_id, jira_account_id, slack_channel_id, google_calendar_id)
                 )
             finally:
                 loop.close()
+
+        # Delete the processing message
+        try:
+            client.chat_delete(channel=slack_channel_id, ts=processing_ts)
+        except Exception:
+            logger.exception("Failed to delete processing message")
 
         if result:
             say(result)
@@ -362,6 +381,22 @@ def _handle_register(text: str, slack_user_id: str, say):
 
     upsert_user(slack_user_id, jira_account_id, display_name)
     say(f"Registered! Jira account `{jira_account_id}` linked to your Slack account.")
+
+
+def _handle_calendar(text: str, slack_user_id: str, say):
+    user = get_user(slack_user_id)
+    if not user:
+        say("You need to register first. Use: `set-jira <your-jira-email>`")
+        return
+
+    parts = text.strip().split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        say("Usage: `calendar <your-google-calendar-email>`")
+        return
+
+    calendar_id = _extract_email(parts[1])
+    update_user_calendar(slack_user_id, calendar_id)
+    say(f"Google Calendar linked: `{calendar_id}`\nMake sure you've shared this calendar with the service account email.")
 
 
 def _handle_reminder(text: str, slack_user_id: str, say):
