@@ -1,7 +1,10 @@
-"""Custom MCP tools for Jibot: worklog logging, Slack messaging, confirmation."""
+"""Custom MCP tools for Jibot: worklog logging, Slack messaging, confirmation, calendar."""
 
 import json
+import os
 import requests
+from datetime import datetime, timedelta
+
 from claude_agent_sdk import tool, create_sdk_mcp_server
 import config
 
@@ -215,9 +218,116 @@ async def confirm_time_entries(args):
     }
 
 
+# ── Google Calendar ─────────────────────────────────────────────────────────
+
+def _get_calendar_service():
+    """Build a Google Calendar API service using service account credentials."""
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+
+    key_path = config.GOOGLE_SA_KEY_PATH
+    if not key_path or not os.path.exists(key_path):
+        return None
+
+    credentials = service_account.Credentials.from_service_account_file(
+        key_path, scopes=["https://www.googleapis.com/auth/calendar.readonly"]
+    )
+    return build("calendar", "v3", credentials=credentials)
+
+
+@tool(
+    "get_calendar_events",
+    (
+        "Fetch Google Calendar events for a user on a given date range. "
+        "Returns event summaries, start/end times, and durations. "
+        "The user must have shared their calendar with the service account email."
+    ),
+    {"google_calendar_id": str, "date": str, "days": int},
+)
+async def get_calendar_events(args):
+    calendar_id = args["google_calendar_id"]
+    date_str = args.get("date", datetime.now().strftime("%Y-%m-%d"))
+    days = args.get("days", 1)
+
+    if not config.GOOGLE_SA_KEY_PATH:
+        return {
+            "content": [{"type": "text", "text": json.dumps({
+                "error": "Google Calendar is not configured on the server. An administrator needs to set GOOGLE_SA_KEY_PATH in the environment."
+            })}]
+        }
+
+    service = _get_calendar_service()
+    if service is None:
+        return {
+            "content": [{"type": "text", "text": json.dumps({
+                "error": "Google Calendar service account key file not found at the configured path. Please contact the server administrator."
+            })}]
+        }
+
+    try:
+        start_dt = datetime.fromisoformat(date_str.split("T")[0])
+    except ValueError:
+        return {
+            "content": [{"type": "text", "text": json.dumps({
+                "error": f"Invalid date format: {date_str}. Use YYYY-MM-DD."
+            })}]
+        }
+
+    time_min = start_dt.strftime("%Y-%m-%dT00:00:00Z")
+    time_max = (start_dt + timedelta(days=days)).strftime("%Y-%m-%dT00:00:00Z")
+
+    try:
+        events_result = service.events().list(
+            calendarId=calendar_id,
+            timeMin=time_min,
+            timeMax=time_max,
+            singleEvents=True,
+            orderBy="startTime",
+        ).execute()
+    except Exception as e:
+        return {
+            "content": [{"type": "text", "text": json.dumps({
+                "error": f"Google Calendar API error: {str(e)}"
+            })}]
+        }
+
+    events = events_result.get("items", [])
+    parsed = []
+    for ev in events:
+        start = ev["start"].get("dateTime", ev["start"].get("date", ""))
+        end = ev["end"].get("dateTime", ev["end"].get("date", ""))
+
+        duration_seconds = 0
+        if "dateTime" in ev["start"] and "dateTime" in ev["end"]:
+            try:
+                s = datetime.fromisoformat(start)
+                e = datetime.fromisoformat(end)
+                duration_seconds = int((e - s).total_seconds())
+            except ValueError:
+                pass
+
+        parsed.append({
+            "summary": ev.get("summary", "(no title)"),
+            "start": start,
+            "end": end,
+            "duration_seconds": duration_seconds,
+            "description": ev.get("description", ""),
+        })
+
+    return {
+        "content": [{"type": "text", "text": json.dumps({
+            "success": True,
+            "date": date_str,
+            "days": days,
+            "event_count": len(parsed),
+            "events": parsed,
+        })}]
+    }
+
+
 # ── MCP Server ──────────────────────────────────────────────────────────────
 
 custom_tools_server = create_sdk_mcp_server(
     "jibot-tools",
-    tools=[log_jira_worklog, send_slack_message, confirm_time_entries],
+    tools=[log_jira_worklog, send_slack_message, confirm_time_entries, get_calendar_events],
 )

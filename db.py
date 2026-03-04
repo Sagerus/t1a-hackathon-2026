@@ -32,6 +32,10 @@ def init_db():
             conn.execute(f"ALTER TABLE users ADD COLUMN {col} INTEGER DEFAULT {default}")
         except sqlite3.OperationalError:
             pass  # column already exists
+    try:
+        conn.execute("ALTER TABLE users ADD COLUMN google_calendar_id TEXT DEFAULT ''")
+    except sqlite3.OperationalError:
+        pass  # column already exists
     conn.commit()
     conn.close()
 
@@ -79,6 +83,16 @@ def get_all_users() -> list[dict]:
     rows = conn.execute("SELECT * FROM users").fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def update_user_calendar(slack_user_id: str, google_calendar_id: str):
+    conn = _get_conn()
+    conn.execute(
+        "UPDATE users SET google_calendar_id = ? WHERE slack_user_id = ?",
+        (google_calendar_id, slack_user_id),
+    )
+    conn.commit()
+    conn.close()
 
 
 def delete_user(slack_user_id: str):

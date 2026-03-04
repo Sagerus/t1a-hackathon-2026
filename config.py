@@ -20,6 +20,9 @@ JIRA_API_TOKEN = os.environ["JIRA_API_TOKEN"]
 REMINDER_HOUR = int(os.environ.get("REMINDER_HOUR", "9"))
 REMINDER_MINUTE = int(os.environ.get("REMINDER_MINUTE", "0"))
 
+# Google Calendar (Service Account)
+GOOGLE_SA_KEY_PATH = os.environ.get("GOOGLE_SA_KEY_PATH", "")
+
 _ENV_PATH = os.path.join(os.path.dirname(__file__), ".env")
 
 
