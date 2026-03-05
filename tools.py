@@ -3,6 +3,7 @@
 import json
 import os
 import requests
+import calendar
 from datetime import datetime, timedelta
 
 from claude_agent_sdk import tool, create_sdk_mcp_server
@@ -325,9 +326,156 @@ async def get_calendar_events(args):
     }
 
 
+# ── Tempo ────────────────────────────────────────────────────────────────────
+
+def _no_token():
+    return {"content": [{"type": "text", "text": json.dumps({"success": False, "error": "TEMPO_API_TOKEN is not configured"})}]}
+
+
+def _resolve_issue_keys(worklogs: list) -> dict:
+    """Fetch issue keys via each worklog's issue.self URL. Returns {issue_id: issue_key}."""
+    cache: dict[str, str] = {}
+    for w in worklogs:
+        issue = w.get("issue", {})
+        issue_id = str(issue.get("id", ""))
+        self_url = issue.get("self", "")
+        if not issue_id or issue_id in cache or not self_url:
+            continue
+        resp = requests.get(
+            self_url,
+            auth=(config.JIRA_USERNAME, config.JIRA_API_TOKEN),
+            headers={"Accept": "application/json"},
+            params={"fields": "key"},
+        )
+        if resp.ok:
+            cache[issue_id] = resp.json().get("key", "")
+    return cache
+
+
+# ── Get worklogs for a specific date ────────────────────────────────────────
+_HEADERS = lambda: {
+    "Authorization": f"Bearer {config.TEMPO_API_TOKEN}",
+    "Accept": "application/json",
+}
+
+
+@tool(
+    "get_tempo_worklogs",
+    "Fetch logged worklogs from Tempo Timesheets for a specific date. Returns entries with issue key, time spent, and description.",
+    {"date": str, "jira_account_id": str},
+)
+async def get_tempo_worklogs(args):
+    """date: YYYY-MM-DD"""
+    if not config.TEMPO_API_TOKEN:
+        return _no_token()
+
+    date = args["date"]
+    jira_account_id = args["jira_account_id"]
+
+    resp = requests.get(
+        f"{config.TEMPO_BASE_URL}/worklogs",
+        params={"from": date, "to": date, "accountId": jira_account_id},
+        headers=_HEADERS(),
+    )
+    if not resp.ok:
+        return {"content": [{"type": "text", "text": json.dumps({"success": False, "status": resp.status_code, "error": resp.text[:500]})}]}
+
+    worklogs = resp.json().get("results", [])
+    key_map = _resolve_issue_keys(worklogs)
+    entries = [
+        {
+            "issue_key": key_map.get(str(w.get("issue", {}).get("id", "")), w.get("issue", {}).get("key", "")),
+            "time_spent_seconds": w.get("timeSpentSeconds", 0),
+            "description": w.get("description", ""),
+            "start_date": w.get("startDate", date),
+        }
+        for w in worklogs
+    ]
+    total_seconds = sum(e["time_spent_seconds"] for e in entries)
+
+    return {"content": [{"type": "text", "text": json.dumps({
+        "success": True,
+        "date": date,
+        "total_seconds": total_seconds,
+        "total_hours": round(total_seconds / 3600, 2),
+        "entries": entries,
+    })}]}
+
+
+# ── Get monthly summary ──────────────────────────────────────────────────────
+
+@tool(
+    "get_tempo_monthly_summary",
+    "Fetch monthly time data from Tempo Timesheets: logged hours, required hours, remaining hours, and per-entry details. month format: YYYY-MM.",
+    {"month": str, "jira_account_id": str},
+)
+async def get_tempo_monthly_summary(args):
+    """month: YYYY-MM"""
+    if not config.TEMPO_API_TOKEN:
+        return _no_token()
+
+    month = args["month"]
+    jira_account_id = args["jira_account_id"]
+
+    try:
+        year, mon = int(month[:4]), int(month[5:7])
+    except (ValueError, IndexError):
+        return {"content": [{"type": "text", "text": json.dumps({"success": False, "error": "month must be YYYY-MM"})}]}
+
+    last_day = calendar.monthrange(year, mon)[1]
+    date_from = f"{year}-{mon:02d}-01"
+    date_to = f"{year}-{mon:02d}-{last_day:02d}"
+
+    worklogs_resp = requests.get(
+        f"{config.TEMPO_BASE_URL}/worklogs",
+        params={"from": date_from, "to": date_to, "accountId": jira_account_id},
+        headers=_HEADERS(),
+    )
+    if not worklogs_resp.ok:
+        return {"content": [{"type": "text", "text": json.dumps({"success": False, "status": worklogs_resp.status_code, "error": worklogs_resp.text[:500]})}]}
+
+    worklogs = worklogs_resp.json().get("results", [])
+    key_map = _resolve_issue_keys(worklogs)
+    entries = [
+        {
+            "issue_key": key_map.get(str(w.get("issue", {}).get("id", "")), w.get("issue", {}).get("key", "")),
+            "time_spent_seconds": w.get("timeSpentSeconds", 0),
+            "description": w.get("description", ""),
+            "start_date": w.get("startDate", ""),
+        }
+        for w in worklogs
+    ]
+    logged_seconds = sum(e["time_spent_seconds"] for e in entries)
+
+    schedule_resp = requests.get(
+        f"{config.TEMPO_BASE_URL}/user-schedule",
+        params={"from": date_from, "to": date_to, "accountId": jira_account_id},
+        headers=_HEADERS(),
+    )
+    required_seconds = 0
+    if schedule_resp.ok:
+        required_seconds = sum(
+            day.get("requiredSeconds", 0)
+            for day in schedule_resp.json().get("results", [])
+        )
+
+    logged_h = round(logged_seconds / 3600, 1)
+    required_h = round(required_seconds / 3600, 1)
+
+    return {"content": [{"type": "text", "text": json.dumps({
+        "success": True,
+        "month": month,
+        "logged_hours": logged_h,
+        "required_hours": required_h,
+        "remaining_hours": round(max(required_h - logged_h, 0), 1),
+        "entries": entries,
+    })}]}
+
+
 # ── MCP Server ──────────────────────────────────────────────────────────────
 
 custom_tools_server = create_sdk_mcp_server(
     "jibot-tools",
-    tools=[log_jira_worklog, send_slack_message, confirm_time_entries, get_calendar_events],
+    tools=[log_jira_worklog, send_slack_message, confirm_time_entries, get_calendar_events,
+           get_tempo_worklogs, get_tempo_monthly_summary],
 )

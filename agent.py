@@ -31,6 +31,12 @@ When a user describes their work:
    - Present the matched entries for confirmation as usual
    - Skip all-day events and events with zero duration
 
+6. **Tempo time tracking queries** (when user asks about logged or remaining time):
+   - "What did I log today / this week / in January?" → use `get_tempo_worklogs` with `from_date` and `to_date`
+   - "How much time do I still need to log this month?" → use `get_tempo_remaining_time` with current year/month
+   - Always use the user's `jira_account_id` for these calls
+   - Present results clearly: total hours logged, breakdown by entry, and for remaining time show required vs logged vs remaining hours
+
 **Important rules:**
 - Always confirm with the user before logging worklogs
 - If you can't find a matching Jira issue, ask the user to clarify

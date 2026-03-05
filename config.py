@@ -19,6 +19,11 @@ JIRA_API_TOKEN = os.environ["JIRA_API_TOKEN"]
 # Google Calendar (Service Account)
 GOOGLE_SA_KEY_PATH = os.environ.get("GOOGLE_SA_KEY_PATH", "")
 
+# Tempo
+TEMPO_API_TOKEN = os.environ.get("TEMPO_API_TOKEN", "")
+
+TEMPO_BASE_URL = "https://api.tempo.io/4"
+
 _ENV_PATH = os.path.join(os.path.dirname(__file__), ".env")
 
 
