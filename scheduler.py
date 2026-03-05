@@ -3,7 +3,8 @@
 import logging
 from apscheduler.schedulers.background import BackgroundScheduler
 
-from db import get_all_users
+from db import get_all_users, get_user
+from reminder import build_reminder_message
 
 logger = logging.getLogger(__name__)
 
@@ -56,15 +57,14 @@ def remove_user_reminder(slack_user_id: str):
 
 def _send_reminder_to_user(slack_user_id: str):
     try:
+        user = get_user(slack_user_id)
+        jira_account_id = user.get("jira_account_id", "") if user else ""
+        google_calendar_id = user.get("google_calendar_id", "") if user else ""
+
+        fallback, blocks = build_reminder_message(jira_account_id, google_calendar_id)
+
         conv = _slack_client.conversations_open(users=[slack_user_id])
         channel = conv["channel"]["id"]
-        _slack_client.chat_postMessage(
-            channel=channel,
-            text=(
-                "Hey! Don't forget to log your time today.\n"
-                "Just tell me what you worked on, e.g.:\n"
-                "> 2h on PROJ-123 fixing login bug, 1h code review"
-            ),
-        )
+        _slack_client.chat_postMessage(channel=channel, text=fallback, blocks=blocks)
     except Exception:
         logger.exception("Failed to send reminder to %s", slack_user_id)
