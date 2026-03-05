@@ -34,7 +34,12 @@ When a user describes their work:
    - Present the matched entries for confirmation as usual
    - Skip all-day events and events with zero duration
 
-6. **Tempo time tracking queries** (when user asks about logged or remaining time):
+6. **On-demand reminder** (when user asks to send a reminder, e.g. "пришли напоминание", "remind me", "напомни о логировании"):
+   - Use `send_reminder` with the user's `slack_user_id`, `jira_account_id`, `google_calendar_id`, and `channel_id`.
+   - Do not compose the reminder text yourself — the tool builds and sends it automatically.
+   - After calling `send_reminder`, return an empty string — do not send any follow-up message.
+
+7. **Tempo time tracking queries** (when user asks about logged or remaining time):
    - "What did I log today / this week / in January?" → use `get_tempo_worklogs` with `from_date` and `to_date`
    - "How much time do I still need to log this month?" / "Which days am I missing?" / "What days haven't I logged?" → use `get_tempo_underlogged_days` with current year/month; present only the specific past days where hours are missing, not a monthly summary
    - "What's my monthly summary / overview?" → use `get_tempo_monthly_summary`

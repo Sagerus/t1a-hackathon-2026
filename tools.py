@@ -567,10 +567,43 @@ async def get_tempo_underlogged_days(args):
     })}]}
 
 
+# ── Send reminder ────────────────────────────────────────────────────────────
+
+@tool(
+    "send_reminder",
+    (
+        "Send a rich reminder message to the user: today's logging status, previous underlogged days, "
+        "and today's Google Calendar meetings. Use when the user asks for a reminder about logging."
+    ),
+    {"slack_user_id": str, "jira_account_id": str, "google_calendar_id": str, "channel_id": str},
+)
+async def send_reminder(args):
+    from reminder import build_reminder_message
+
+    slack_user_id = args["slack_user_id"]
+    jira_account_id = args.get("jira_account_id", "")
+    google_calendar_id = args.get("google_calendar_id", "")
+    channel_id = args.get("channel_id", "")
+
+    if _slack_client is None:
+        return {"content": [{"type": "text", "text": '{"error": "Slack client not initialized"}'}]}
+
+    fallback, blocks = build_reminder_message(jira_account_id, google_calendar_id)
+
+    if channel_id:
+        channel = channel_id
+    else:
+        conv = _slack_client.conversations_open(users=[slack_user_id])
+        channel = conv["channel"]["id"]
+
+    result = _slack_client.chat_postMessage(channel=channel, text=fallback, blocks=blocks)
+    return {"content": [{"type": "text", "text": json.dumps({"success": result["ok"]})}]}
+
+
 # ── MCP Server ──────────────────────────────────────────────────────────────
 
 custom_tools_server = create_sdk_mcp_server(
     "jibot-tools",
     tools=[log_jira_worklog, send_slack_message, confirm_time_entries, get_calendar_events,
-           get_tempo_worklogs, get_tempo_monthly_summary, get_tempo_underlogged_days],
+           get_tempo_worklogs, get_tempo_monthly_summary, get_tempo_underlogged_days, send_reminder],
 )
