@@ -10,11 +10,11 @@ import config
 
 logger = logging.getLogger(__name__)
 
-MONTHS_RU = [
-    "января", "февраля", "марта", "апреля", "мая", "июня",
-    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+WEEKDAYS_EN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+MONTHS_EN = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ]
-WEEKDAYS_RU = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 
 
 def _tempo_headers():
@@ -22,11 +22,11 @@ def _tempo_headers():
 
 
 def _fmt_hours(h: float) -> str:
-    return f"{int(h)}ч" if h == int(h) else f"{h}ч"
+    return f"{int(h)}h" if h == int(h) else f"{h}h"
 
 
-def _format_date_ru(d: date) -> str:
-    return f"{d.day} {MONTHS_RU[d.month - 1]} ({WEEKDAYS_RU[d.weekday()]})"
+def _format_date(d: date) -> str:
+    return f"{MONTHS_EN[d.month - 1]} {d.day} ({WEEKDAYS_EN[d.weekday()]})"
 
 
 def _resolve_issue_keys(worklogs: list) -> dict:
@@ -177,7 +177,7 @@ def _get_today_calendar_events(google_calendar_id: str, today: date) -> list[dic
                 continue
             if duration_min <= 0:
                 continue
-            events.append({"summary": ev.get("summary", "(без названия)"), "duration_min": duration_min})
+            events.append({"summary": ev.get("summary", "(no title)"), "duration_min": duration_min})
         return events
     except Exception:
         logger.exception("Failed to get calendar events for %s", google_calendar_id)
@@ -186,9 +186,9 @@ def _get_today_calendar_events(google_calendar_id: str, today: date) -> list[dic
 
 def _fmt_duration(minutes: int) -> str:
     if minutes < 60:
-        return f"{minutes} мин"
+        return f"{minutes}m"
     h, m = divmod(minutes, 60)
-    return f"{h}ч {m}мин" if m else f"{h}ч"
+    return f"{h}h {m}m" if m else f"{h}h"
 
 
 def build_reminder_message(jira_account_id: str, google_calendar_id: str) -> tuple[str, list]:
@@ -198,7 +198,7 @@ def build_reminder_message(jira_account_id: str, google_calendar_id: str) -> tup
 
     blocks.append({
         "type": "header",
-        "text": {"type": "plain_text", "text": "⏰ Напоминание о логировании", "emoji": True},
+        "text": {"type": "plain_text", "text": "⏰ Time Logging Reminder", "emoji": True},
     })
 
     # ── Today's status ───────────────────────────────────────────────────────
@@ -208,10 +208,10 @@ def build_reminder_message(jira_account_id: str, google_calendar_id: str) -> tup
 
         if required_h > 0:
             today_line = (
-                f"*Сегодня:* залоговано {_fmt_hours(logged_h)} из {_fmt_hours(required_h)}"
+                f"*Today:* logged {_fmt_hours(logged_h)} of {_fmt_hours(required_h)}"
             )
             if remaining_h > 0:
-                today_line += f" — осталось *{_fmt_hours(remaining_h)}*"
+                today_line += f" — *{_fmt_hours(remaining_h)} remaining*"
             else:
                 today_line += " ✅"
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": today_line}})
@@ -224,21 +224,21 @@ def build_reminder_message(jira_account_id: str, google_calendar_id: str) -> tup
             )
             blocks.append({
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": f"_Залоговано сегодня:_\n{lines}"},
+                "text": {"type": "mrkdwn", "text": f"_Logged today:_\n{lines}"},
             })
 
         # ── Previous debts ───────────────────────────────────────────────────
         debts = _get_underlogged_days(jira_account_id, today)
         if debts:
             lines = "\n".join(
-                f"• {_format_date_ru(d['date'])} — {_fmt_hours(d['logged_h'])} из "
-                f"{_fmt_hours(d['expected_h'])} (долг {_fmt_hours(d['missing_h'])})"
+                f"• {_format_date(d['date'])} — {_fmt_hours(d['logged_h'])} of "
+                f"{_fmt_hours(d['expected_h'])} (missing {_fmt_hours(d['missing_h'])})"
                 for d in debts
             )
             blocks.append({"type": "divider"})
             blocks.append({
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": f"📋 *Долги за прошлые дни:*\n{lines}"},
+                "text": {"type": "mrkdwn", "text": f"📋 *Overdue days:*\n{lines}"},
             })
 
     # ── Calendar events ──────────────────────────────────────────────────────
@@ -254,7 +254,7 @@ def build_reminder_message(jira_account_id: str, google_calendar_id: str) -> tup
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": "📅 *Сегодня были встречи:*\n" + lines,
+                    "text": "📅 *Today's meetings:*\n" + lines,
                 },
             })
 
@@ -263,8 +263,8 @@ def build_reminder_message(jira_account_id: str, google_calendar_id: str) -> tup
         "type": "section",
         "text": {
             "type": "mrkdwn",
-            "text": "Напишите мне что логировать, например:\n> `2ч на PROJ-123 фикс бага, 1ч код ревью`",
+            "text": "Tell me what to log, for example:\n> `2h on PROJ-123 fixing login bug, 1h code review`",
         },
     })
 
-    return "⏰ Не забудь залогировать время!", blocks
+    return "⏰ Don't forget to log your time!", blocks

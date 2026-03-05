@@ -60,20 +60,20 @@ def _start_onboarding(slack_user_id: str, slack_email: str, say) -> None:
         blocks=[
             {
                 "type": "header",
-                "text": {"type": "plain_text", "text": "👋 Привет! Я Jibot"},
+                "text": {"type": "plain_text", "text": "👋 Hi! I'm Jibot"},
             },
             {
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
                     "text": (
-                        "Помогу логировать время в Jira. Для начала нужно настроить аккаунт.\n\n"
-                        "*Введи email, под которым ты зарегистрирован в Jira:*"
+                        "I help you log time to Jira. Let's set up your account first.\n\n"
+                        "*Enter the email address you use in Jira:*"
                     ),
                 },
             },
         ],
-        text="Привет! Я Jibot — введи свой Jira email для начала работы.",
+        text="Hi! I'm Jibot — enter your Jira email to get started.",
     )
 
 
@@ -87,8 +87,8 @@ def _ask_reminder_time(slack_user_id: str, display_name: str, say) -> None:
                 "text": {
                     "type": "mrkdwn",
                     "text": (
-                        f"✅ Аккаунт найден: *{display_name}*\n\n"
-                        "Хочешь получать ежедневное напоминание логировать время?"
+                        f"✅ Account found: *{display_name}*\n\n"
+                        "Would you like to receive a daily reminder to log your time?"
                     ),
                 },
             },
@@ -97,18 +97,18 @@ def _ask_reminder_time(slack_user_id: str, display_name: str, say) -> None:
                 "elements": [
                     {
                         "type": "button",
-                        "text": {"type": "plain_text", "text": "Да, введу время"},
+                        "text": {"type": "plain_text", "text": "Yes, set a time"},
                         "action_id": "onboarding_set_reminder",
                     },
                     {
                         "type": "button",
-                        "text": {"type": "plain_text", "text": "Пропустить"},
+                        "text": {"type": "plain_text", "text": "Skip"},
                         "action_id": "onboarding_skip_reminder",
                     },
                 ],
             },
         ],
-        text=f"Аккаунт найден: {display_name}. Хочешь настроить напоминание?",
+        text=f"Account found: {display_name}. Would you like to set up a reminder?",
     )
 
 
@@ -146,14 +146,14 @@ def _ask_calendar_setup(slack_user_id: str, say) -> None:
                     "text": {
                         "type": "mrkdwn",
                         "text": (
-                            f"📅 Google Calendar настроен автоматически: `{slack_email}`\n"
-                            "Сменить можно командой `set-calendar <email>`\n\n"
-                            "Всё готово! Теперь можешь писать мне что логировать 🎉"
+                            f"📅 Google Calendar configured automatically: `{slack_email}`\n"
+                            "You can change it with `set-calendar <email>`\n\n"
+                            "All set! You can now tell me what to log 🎉"
                         ),
                     },
                 }
             ],
-            text=f"Google Calendar настроен: {slack_email}. Всё готово!",
+            text=f"Google Calendar configured: {slack_email}. All set!",
         )
     else:
         _onboarding_state[slack_user_id] = "awaiting_calendar"
@@ -164,9 +164,9 @@ def _ask_calendar_setup(slack_user_id: str, say) -> None:
                     "text": {
                         "type": "mrkdwn",
                         "text": (
-                            "📅 *Синхронизация с Google Calendar*\n\n"
-                            "Введи email Google-аккаунта для синхронизации с календарём "
-                            "или пропусти этот шаг:"
+                            "📅 *Google Calendar sync*\n\n"
+                            "Enter your Google account email to sync with your calendar, "
+                            "or skip this step:"
                         ),
                     },
                 },
@@ -175,20 +175,20 @@ def _ask_calendar_setup(slack_user_id: str, say) -> None:
                     "elements": [
                         {
                             "type": "button",
-                            "text": {"type": "plain_text", "text": "Пропустить"},
+                            "text": {"type": "plain_text", "text": "Skip"},
                             "action_id": "onboarding_skip_calendar",
                         },
                     ],
                 },
             ],
-            text="Введи email Google Calendar или нажми Пропустить.",
+            text="Enter your Google Calendar email or press Skip.",
         )
 
 
 def _finish_onboarding(slack_user_id: str, say) -> None:
     _onboarding_state.pop(slack_user_id, None)
     _onboarding_data.pop(slack_user_id, None)
-    say("Всё готово! Теперь можешь писать мне что логировать 🎉")
+    say("All set! You can now tell me what to log 🎉")
 
 
 def _handle_onboarding_step(text: str, slack_user_id: str, say) -> None:
@@ -200,8 +200,8 @@ def _handle_onboarding_step(text: str, slack_user_id: str, say) -> None:
         account_id, display_name = _lookup_jira_account(email)
         if not account_id:
             say(
-                f"Не удалось найти аккаунт Jira с email `{email}`.\n"
-                "Проверь правильность адреса и введи email ещё раз:"
+                f"Could not find a Jira account with email `{email}`.\n"
+                "Please check the address and try again:"
             )
             return
         upsert_user(slack_user_id, account_id, display_name)
@@ -211,37 +211,37 @@ def _handle_onboarding_step(text: str, slack_user_id: str, say) -> None:
     elif state == "awaiting_reminder":
         parts = text.strip().split(":")
         if len(parts) != 2:
-            say("Введи время в формате `HH:MM`, например: `09:00`")
+            say("Please enter the time in `HH:MM` format, e.g. `09:00`")
             return
         try:
             hour = int(parts[0])
             minute = int(parts[1])
         except ValueError:
-            say("Введи время в формате `HH:MM`, например: `09:00`")
+            say("Please enter the time in `HH:MM` format, e.g. `09:00`")
             return
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            say("Некорректное время. Часы: 0–23, минуты: 0–59.")
+            say("Invalid time. Hours: 0–23, minutes: 0–59.")
             return
         update_user_reminder(slack_user_id, hour, minute)
         schedule_user_reminder(slack_user_id, hour, minute)
-        say(f"Буду напоминать каждый день в *{hour:02d}:{minute:02d}*.")
+        say(f"Got it! I'll remind you every day at *{hour:02d}:{minute:02d}*.")
         _ask_calendar_setup(slack_user_id, say)
 
     elif state == "awaiting_calendar":
         email = _extract_email(text)
         if not _check_calendar_access(email):
             say(
-                f"Не удалось получить доступ к Google Calendar `{email}`.\n"
-                "Убедись, что календарь расшарен на сервисный аккаунт, и попробуй снова, "
-                "или нажми *Пропустить* ниже."
+                f"Could not access Google Calendar `{email}`.\n"
+                "Make sure the calendar is shared with the service account, then try again, "
+                "or press *Skip* below."
             )
             return
         update_user_calendar(slack_user_id, email)
         _onboarding_state.pop(slack_user_id, None)
         _onboarding_data.pop(slack_user_id, None)
         say(
-            f"📅 Google Calendar подключён: `{email}`\n\n"
-            "Всё готово! Теперь можешь писать мне что логировать 🎉"
+            f"📅 Google Calendar connected: `{email}`\n\n"
+            "All set! You can now tell me what to log 🎉"
         )
 
 
@@ -295,43 +295,43 @@ def _extract_email(raw: str) -> str:
 def _handle_set_jira(text: str, slack_user_id: str, say):
     parts = text.strip().split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
-        say("Использование: `set-jira <email>` — укажи email, под которым ты зарегистрирован в Jira.")
+        say("Usage: `set-jira <email>` — enter the email you use in Jira.")
         return
 
     email = _extract_email(parts[1])
     account_id, display_name = _lookup_jira_account(email)
     if not account_id:
         say(
-            f"Не удалось найти аккаунт Jira с email `{email}`.\n"
-            "Проверь правильность адреса и попробуй снова."
+            f"Could not find a Jira account with email `{email}`.\n"
+            "Please check the address and try again."
         )
         return
 
     upsert_user(slack_user_id, account_id, display_name)
-    say(f"Готово! Твой Jira-аккаунт обновлён: *{display_name}* (`{account_id}`)")
+    say(f"Done! Your Jira account has been updated: *{display_name}* (`{account_id}`)")
 
 
 def _handle_set_calendar(text: str, slack_user_id: str, say):
     user = get_user(slack_user_id)
     if not user:
-        say("Сначала зарегистрируйся: `set-jira <email>`")
+        say("Please register first: `set-jira <email>`")
         return
 
     parts = text.strip().split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
-        say("Использование: `set-calendar <google-email>`")
+        say("Usage: `set-calendar <google-email>`")
         return
 
     email = _extract_email(parts[1])
     if not _check_calendar_access(email):
         say(
-            f"Не удалось получить доступ к Google Calendar `{email}`.\n"
-            "Убедись, что календарь расшарен на сервисный аккаунт, и попробуй снова."
+            f"Could not access Google Calendar `{email}`.\n"
+            "Make sure the calendar is shared with the service account and try again."
         )
         return
 
     update_user_calendar(slack_user_id, email)
-    say(f"📅 Google Calendar обновлён: `{email}`")
+    say(f"📅 Google Calendar updated: `{email}`")
 
 
 def register_handlers(app: App):
@@ -398,10 +398,10 @@ def register_handlers(app: App):
                 _start_onboarding(slack_user_id, slack_email, say)
                 return
             say(
-                f"👋 Привет! Я автоматически нашёл твой Jira-аккаунт: *{user['jira_display_name']}*.\n"
-                "Теперь можешь писать мне что логировать.\n"
-                "Чтобы настроить напоминание: `reminder HH:MM`, например: `reminder 09:00`\n"
-                "Если аккаунт определился неверно — смени его командой `set-jira <email>`"
+                f"👋 Hi! I automatically found your Jira account: *{user['jira_display_name']}*.\n"
+                "You can now tell me what to log.\n"
+                "To set a daily reminder: `reminder HH:MM`, e.g. `reminder 09:00`\n"
+                "If the account is wrong, change it with `set-jira <email>`"
             )
 
         jira_account_id = user["jira_account_id"]
@@ -522,7 +522,7 @@ def register_handlers(app: App):
         ack()
         slack_user_id = body["user"]["id"]
         _onboarding_state[slack_user_id] = "awaiting_reminder"
-        say("Введи желаемое время напоминания в формате `HH:MM`, например: `09:00`")
+        say("Enter your preferred reminder time in `HH:MM` format, e.g. `09:00`")
 
     @app.action("onboarding_skip_reminder")
     def handle_onboarding_skip_reminder(ack, body, say):
