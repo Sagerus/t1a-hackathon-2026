@@ -161,50 +161,49 @@ async def confirm_time_entries(args):
     if _slack_client is None:
         return {"content": [{"type": "text", "text": '{"error": "Slack client not initialized"}'}]}
 
+    def _fmt_h(seconds):
+        h = seconds / 3600
+        return f"{int(h)}h" if h == int(h) else f"{h:.1f}h"
+
     blocks = [
         {
             "type": "header",
-            "text": {"type": "plain_text", "text": "Time Log Confirmation", "emoji": True},
+            "text": {"type": "plain_text", "text": "🕐 Confirm Time Log", "emoji": True},
         }
     ]
 
-    for i, entry in enumerate(entries):
-        hours = entry["duration_seconds"] / 3600
-        date_str = f" | 📅 {entry['date']}" if entry.get("date") else ""
-        blocks.append(
-            {
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": (
-                        f"*{entry['issue_key']}* — {entry.get('summary', '')}\n"
-                        f"Duration: *{hours:.1f}h* | {entry.get('comment', '')}{date_str}"
-                    ),
-                },
-            }
-        )
+    for entry in entries:
+        lines = [f"*{entry['issue_key']}* — {entry.get('summary', '')}"]
+        lines.append(f"⏱ *{_fmt_h(entry['duration_seconds'])}*")
+        if entry.get("date"):
+            lines.append(f"📅 {entry['date']}")
+        if entry.get("comment"):
+            lines.append(f"💬 {entry['comment']}")
+
+        blocks.append({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": "\n".join(lines)},
+        })
         blocks.append({"type": "divider"})
 
-    blocks.append(
-        {
-            "type": "actions",
-            "elements": [
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Confirm"},
-                    "style": "primary",
-                    "action_id": "confirm_log",
-                    "value": json.dumps(entries),
-                },
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Cancel"},
-                    "style": "danger",
-                    "action_id": "cancel_log",
-                },
-            ],
-        }
-    )
+    blocks.append({
+        "type": "actions",
+        "elements": [
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": "✅ Confirm"},
+                "style": "primary",
+                "action_id": "confirm_log",
+                "value": json.dumps(entries),
+            },
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": "Cancel"},
+                "style": "danger",
+                "action_id": "cancel_log",
+            },
+        ],
+    })
 
     # Use channel_id from context to avoid reopening/creating new conversations
     if channel_id:

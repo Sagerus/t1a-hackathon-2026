@@ -198,7 +198,7 @@ def build_reminder_message(jira_account_id: str, google_calendar_id: str) -> tup
 
     blocks.append({
         "type": "header",
-        "text": {"type": "plain_text", "text": "⏰ Time Logging Reminder", "emoji": True},
+        "text": {"type": "plain_text", "text": "📊 Current Logging Status", "emoji": True},
     })
 
     # ── Today's status ───────────────────────────────────────────────────────
