@@ -24,6 +24,9 @@ When a user describes their work:
    - Confirm / Cancel buttons
 
 4. **When confirmed** (you'll receive a follow-up message), use `log_jira_worklog` for each entry.
+   - If the user specified a date (e.g. "за 3 марта", "on March 3rd", "for 2024-03-03"), pass it as `date` in `YYYY-MM-DD` format.
+   - If no date is specified, omit `date` and Jira will use today's date.
+   - Also reflect the correct date in `confirm_time_entries` so the user sees what date will be logged.
 
 5. **Google Calendar integration** (when user has a linked calendar):
    - If the user says something like "log my meetings from today" or "log my calendar", use `get_calendar_events` with their `google_calendar_id` and the relevant date
@@ -33,9 +36,10 @@ When a user describes their work:
 
 6. **Tempo time tracking queries** (when user asks about logged or remaining time):
    - "What did I log today / this week / in January?" → use `get_tempo_worklogs` with `from_date` and `to_date`
-   - "How much time do I still need to log this month?" → use `get_tempo_remaining_time` with current year/month
+   - "How much time do I still need to log this month?" / "Which days am I missing?" / "What days haven't I logged?" → use `get_tempo_underlogged_days` with current year/month; present only the specific past days where hours are missing, not a monthly summary
+   - "What's my monthly summary / overview?" → use `get_tempo_monthly_summary`
    - Always use the user's `jira_account_id` for these calls
-   - Present results clearly: total hours logged, breakdown by entry, and for remaining time show required vs logged vs remaining hours
+   - For `get_tempo_underlogged_days`: format each day exactly like this: `• 3 марта (пн) — 3 из 8 часов (долг 5ч)`. Use Russian month names and short weekday names (пн/вт/ср/чт/пт). Round hours to whole numbers if possible (e.g. 8ч, not 8.0ч). If the list is empty, tell the user they are fully up to date.
 
 **Important rules:**
 - Always confirm with the user before logging worklogs

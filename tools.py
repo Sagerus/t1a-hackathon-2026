@@ -14,13 +14,14 @@ import config
 @tool(
     "log_jira_worklog",
     "Log a worklog entry to a Jira issue. Returns the created worklog or error.",
-    {"issue_key": str, "time_spent_seconds": int, "comment": str, "jira_account_id": str},
+    {"issue_key": str, "time_spent_seconds": int, "comment": str, "jira_account_id": str, "date": str},
 )
 async def log_jira_worklog(args):
     issue_key = args["issue_key"]
     time_spent_seconds = args["time_spent_seconds"]
     comment = args.get("comment", "")
     jira_account_id = args.get("jira_account_id", "")
+    date = args.get("date", "")  # YYYY-MM-DD, defaults to today
 
     url = f"{config.JIRA_URL}/rest/api/3/issue/{issue_key}/worklog"
     payload = {
@@ -31,11 +32,17 @@ async def log_jira_worklog(args):
             "content": [
                 {
                     "type": "paragraph",
-                    "content": [{"type": "text", "text": comment or "Logged via Jibot"}],
+                    "content": [{"type": "text", "text": f"{comment} (logged by Jibot)" if comment else "Logged by Jibot"}],
                 }
             ],
         },
     }
+    if date:
+        try:
+            started_dt = datetime.strptime(date, "%Y-%m-%d")
+            payload["started"] = started_dt.strftime("%Y-%m-%dT00:00:00.000+0000")
+        except ValueError:
+            pass
     if jira_account_id:
         payload["author"] = {"accountId": jira_account_id}
 
@@ -142,7 +149,7 @@ async def send_slack_message(args):
     "confirm_time_entries",
     (
         "Present parsed time entries to the user for confirmation via Slack interactive message. "
-        "entries_json is a JSON array of objects with keys: issue_key, summary, duration_seconds, comment."
+        "entries_json is a JSON array of objects with keys: issue_key, summary, duration_seconds, comment, date (optional YYYY-MM-DD)."
     ),
     {"slack_user_id": str, "entries_json": str, "channel_id": str},
 )
@@ -163,6 +170,7 @@ async def confirm_time_entries(args):
 
     for i, entry in enumerate(entries):
         hours = entry["duration_seconds"] / 3600
+        date_str = f" | 📅 {entry['date']}" if entry.get("date") else ""
         blocks.append(
             {
                 "type": "section",
@@ -170,7 +178,7 @@ async def confirm_time_entries(args):
                     "type": "mrkdwn",
                     "text": (
                         f"*{entry['issue_key']}* — {entry.get('summary', '')}\n"
-                        f"Duration: *{hours:.1f}h* | {entry.get('comment', '')}"
+                        f"Duration: *{hours:.1f}h* | {entry.get('comment', '')}{date_str}"
                     ),
                 },
             }
@@ -472,10 +480,97 @@ async def get_tempo_monthly_summary(args):
     })}]}
 
 
+# ── Get underlogged days ─────────────────────────────────────────────────────
+
+@tool(
+    "get_tempo_underlogged_days",
+    (
+        "Find specific past working days in a month where the user logged fewer hours than required. "
+        "Divides monthly required hours equally across working days (last day gets the remainder if not divisible). "
+        "Returns only days that have already passed and are underlogged. month format: YYYY-MM."
+    ),
+    {"month": str, "jira_account_id": str},
+)
+async def get_tempo_underlogged_days(args):
+    """month: YYYY-MM"""
+    if not config.TEMPO_API_TOKEN:
+        return _no_token()
+
+    month = args["month"]
+    jira_account_id = args["jira_account_id"]
+
+    try:
+        year, mon = int(month[:4]), int(month[5:7])
+    except (ValueError, IndexError):
+        return {"content": [{"type": "text", "text": json.dumps({"success": False, "error": "month must be YYYY-MM"})}]}
+
+    last_day = calendar.monthrange(year, mon)[1]
+    date_from = f"{year}-{mon:02d}-01"
+    date_to = f"{year}-{mon:02d}-{last_day:02d}"
+    today = datetime.now().date()
+
+    # Fetch schedule
+    schedule_resp = requests.get(
+        f"{config.TEMPO_BASE_URL}/user-schedule",
+        params={"from": date_from, "to": date_to, "accountId": jira_account_id},
+        headers=_HEADERS(),
+    )
+    if not schedule_resp.ok:
+        return {"content": [{"type": "text", "text": json.dumps({"success": False, "status": schedule_resp.status_code, "error": schedule_resp.text[:500]})}]}
+
+    schedule_days = schedule_resp.json().get("results", [])
+    working_days = sorted(
+        [d["date"] for d in schedule_days if d.get("requiredSeconds", 0) > 0]
+    )
+    if not working_days:
+        return {"content": [{"type": "text", "text": json.dumps({"success": True, "month": month, "underlogged_days": []})}]}
+
+    total_required_seconds = sum(d.get("requiredSeconds", 0) for d in schedule_days)
+    num_working_days = len(working_days)
+    per_day_seconds = total_required_seconds // num_working_days
+    last_day_seconds = total_required_seconds - per_day_seconds * (num_working_days - 1)
+
+    # Fetch all worklogs for the month up to yesterday
+    yesterday = (today - timedelta(days=1)).isoformat()
+    worklogs_resp = requests.get(
+        f"{config.TEMPO_BASE_URL}/worklogs",
+        params={"from": date_from, "to": yesterday, "accountId": jira_account_id},
+        headers=_HEADERS(),
+    )
+    logged_by_date: dict[str, int] = {}
+    if worklogs_resp.ok:
+        for w in worklogs_resp.json().get("results", []):
+            d = w.get("startDate", "")
+            logged_by_date[d] = logged_by_date.get(d, 0) + w.get("timeSpentSeconds", 0)
+
+    last_working_day = working_days[-1]
+    underlogged = []
+    for day in working_days:
+        if day >= today.isoformat():
+            break
+        expected = last_day_seconds if day == last_working_day else per_day_seconds
+        logged = logged_by_date.get(day, 0)
+        if logged < expected:
+            underlogged.append({
+                "date": day,
+                "logged_hours": round(logged / 3600, 2),
+                "expected_hours": round(expected / 3600, 2),
+                "missing_hours": round((expected - logged) / 3600, 2),
+            })
+
+    return {"content": [{"type": "text", "text": json.dumps({
+        "success": True,
+        "month": month,
+        "per_day_hours": round(per_day_seconds / 3600, 2),
+        "last_day_hours": round(last_day_seconds / 3600, 2),
+        "underlogged_days": underlogged,
+    })}]}
+
+
 # ── MCP Server ──────────────────────────────────────────────────────────────
 
 custom_tools_server = create_sdk_mcp_server(
     "jibot-tools",
     tools=[log_jira_worklog, send_slack_message, confirm_time_entries, get_calendar_events,
-           get_tempo_worklogs, get_tempo_monthly_summary],
+           get_tempo_worklogs, get_tempo_monthly_summary, get_tempo_underlogged_days],
 )
