@@ -1,0 +1,23 @@
+# Secrets & local state
+.env
+*.db
+*.sqlite
+*.sqlite3
+
+# Python artefacts
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Tests & dev tooling
+tests/
+pytest.ini
+requirements-dev.txt
+
+# Docs & meta
+*.md
+Dockerfile
+.dockerignore
+.git/
+.gitignore
