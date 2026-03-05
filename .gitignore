@@ -3,3 +3,4 @@ jibot.db
 __pycache__/
 .venv/
 *-credentials.json
+.pytest_cache/
