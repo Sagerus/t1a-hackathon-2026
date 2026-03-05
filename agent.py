@@ -58,6 +58,26 @@ When a user describes their work:
 """
 
 
+def _make_options() -> ClaudeAgentOptions:
+    return ClaudeAgentOptions(
+        system_prompt=AGENT_SYSTEM_PROMPT,
+        mcp_servers={
+            "jira": {
+                "command": "uvx",
+                "args": ["mcp-atlassian", "--jira-url", config.JIRA_URL],
+                "env": {
+                    "JIRA_URL": config.JIRA_URL,
+                    "JIRA_USERNAME": config.JIRA_USERNAME,
+                    "JIRA_API_TOKEN": config.JIRA_API_TOKEN,
+                },
+            },
+            "jibot-tools": custom_tools_server,
+        },
+        max_turns=10,
+        permission_mode="bypassPermissions",
+    )
+
+
 async def run_agent(user_message: str, slack_user_id: str, jira_account_id: str = "", slack_channel_id: str = "", google_calendar_id: str = "", conversation_history: list[dict] | None = None) -> str:
     """Run the Claude agent with the user's message and return the text response."""
     context = f"Slack user ID: {slack_user_id}"
@@ -85,26 +105,8 @@ async def run_agent(user_message: str, slack_user_id: str, jira_account_id: str 
 
     full_prompt = f"{context}\n\n{history_block}User message: {user_message}"
 
-    options = ClaudeAgentOptions(
-        system_prompt=AGENT_SYSTEM_PROMPT,
-        mcp_servers={
-            "jira": {
-                "command": "uvx",
-                "args": ["mcp-atlassian", "--jira-url", config.JIRA_URL],
-                "env": {
-                    "JIRA_URL": config.JIRA_URL,
-                    "JIRA_USERNAME": config.JIRA_USERNAME,
-                    "JIRA_API_TOKEN": config.JIRA_API_TOKEN,
-                },
-            },
-            "jibot-tools": custom_tools_server,
-        },
-        max_turns=10,
-        permission_mode="bypassPermissions",
-    )
-
     result_text = ""
-    async with ClaudeSDKClient(options=options) as client:
+    async with ClaudeSDKClient(options=_make_options()) as client:
         await client.query(full_prompt)
         async for message in client.receive_response():
             if isinstance(message, AssistantMessage):
@@ -129,26 +131,8 @@ async def run_agent_confirm(entries_json: str, slack_user_id: str, jira_account_
         f"Please log each one using log_jira_worklog now:\n{entries_json}"
     )
 
-    options = ClaudeAgentOptions(
-        system_prompt=AGENT_SYSTEM_PROMPT,
-        mcp_servers={
-            "jira": {
-                "command": "uvx",
-                "args": ["mcp-atlassian", "--jira-url", config.JIRA_URL],
-                "env": {
-                    "JIRA_URL": config.JIRA_URL,
-                    "JIRA_USERNAME": config.JIRA_USERNAME,
-                    "JIRA_API_TOKEN": config.JIRA_API_TOKEN,
-                },
-            },
-            "jibot-tools": custom_tools_server,
-        },
-        max_turns=10,
-        permission_mode="bypassPermissions",
-    )
-
     result_text = ""
-    async with ClaudeSDKClient(options=options) as client:
+    async with ClaudeSDKClient(options=_make_options()) as client:
         await client.query(prompt)
         async for message in client.receive_response():
             if isinstance(message, AssistantMessage):

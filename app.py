@@ -1,6 +1,7 @@
 """Entry point: Slack Bolt + APScheduler + Claude Agent SDK."""
 
 import logging
+import os
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
@@ -10,7 +11,8 @@ from slack_handlers import register_handlers
 from scheduler import start_scheduler
 from tools import set_slack_client
 
-logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+_log_level = getattr(logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO)
+logging.basicConfig(level=_log_level, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 

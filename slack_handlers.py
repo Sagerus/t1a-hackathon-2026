@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import time
 
 import requests
@@ -299,7 +300,6 @@ def _auto_register(slack_user_id: str, client) -> dict | None:
 
 def _extract_email(raw: str) -> str:
     """Strip Slack's mailto formatting: <mailto:foo@bar.com|foo@bar.com> -> foo@bar.com"""
-    import re
     match = re.match(r"<mailto:([^|>]+)[|>]", raw.strip())
     return match.group(1) if match else raw.strip()
 
@@ -427,21 +427,22 @@ def register_handlers(app: App):
         history = _get_history(slack_user_id)
 
         # Run the agent (blocking in a thread since Bolt uses sync handlers)
-        result = _run_async(
-            run_agent(text, slack_user_id, jira_account_id, slack_channel_id, google_calendar_id, conversation_history=history)
-        )
+        try:
+            result = _run_async(
+                run_agent(text, slack_user_id, jira_account_id, slack_channel_id, google_calendar_id, conversation_history=history)
+            )
+        except Exception:
+            logger.exception("Agent failed for %s", slack_user_id)
+            result = "Что-то пошло не так — попробуй ещё раз."
+        finally:
+            try:
+                client.chat_delete(channel=slack_channel_id, ts=processing_ts)
+            except Exception:
+                logger.exception("Failed to delete processing message")
 
         # Store agent response in history
         if result:
             _append_history(slack_user_id, "assistant", result)
-
-        # Delete the processing message
-        try:
-            client.chat_delete(channel=slack_channel_id, ts=processing_ts)
-        except Exception:
-            logger.exception("Failed to delete processing message")
-
-        if result:
             say(result)
 
     @app.action("confirm_log")
