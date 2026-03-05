@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 
 import requests
 from slack_bolt import App
@@ -20,6 +21,35 @@ _onboarding_state: dict[str, str] = {}
 
 # Cached data collected during onboarding (e.g. slack email)
 _onboarding_data: dict[str, dict] = {}
+
+# Per-user conversation history: {slack_user_id: [{"role": "user"|"assistant", "content": str, "ts": float}]}
+_conversation_history: dict[str, list[dict]] = {}
+
+
+
+def _get_history(slack_user_id: str) -> list[dict]:
+    """Return recent conversation history for a user, pruning expired entries."""
+    messages = _conversation_history.get(slack_user_id, [])
+    if not messages:
+        return []
+    now = time.time()
+    if now - messages[-1]["ts"] > config.HISTORY_TTL_SECONDS:
+        _conversation_history.pop(slack_user_id, None)
+        return []
+    return messages
+
+
+def _append_history(slack_user_id: str, role: str, content: str) -> None:
+    """Append a message to user's conversation history, trimming to MAX."""
+    if slack_user_id not in _conversation_history:
+        _conversation_history[slack_user_id] = []
+    _conversation_history[slack_user_id].append({
+        "role": role,
+        "content": content,
+        "ts": time.time(),
+    })
+    if len(_conversation_history[slack_user_id]) > config.MAX_HISTORY_MESSAGES:
+        _conversation_history[slack_user_id] = _conversation_history[slack_user_id][-config.MAX_HISTORY_MESSAGES:]
 
 
 def _start_onboarding(slack_user_id: str, slack_email: str, say) -> None:
@@ -385,19 +415,27 @@ def register_handlers(app: App):
         )
         processing_ts = processing_msg["ts"]
 
+        # Build conversation history for context
+        _append_history(slack_user_id, "user", text)
+        history = _get_history(slack_user_id)
+
         # Run the agent (blocking in a thread since Bolt uses sync handlers)
         try:
             result = asyncio.get_event_loop().run_until_complete(
-                run_agent(text, slack_user_id, jira_account_id, slack_channel_id, google_calendar_id)
+                run_agent(text, slack_user_id, jira_account_id, slack_channel_id, google_calendar_id, conversation_history=history)
             )
         except RuntimeError:
             loop = asyncio.new_event_loop()
             try:
                 result = loop.run_until_complete(
-                    run_agent(text, slack_user_id, jira_account_id, slack_channel_id, google_calendar_id)
+                    run_agent(text, slack_user_id, jira_account_id, slack_channel_id, google_calendar_id, conversation_history=history)
                 )
             finally:
                 loop.close()
+
+        # Store agent response in history
+        if result:
+            _append_history(slack_user_id, "assistant", result)
 
         # Delete the processing message
         try:
@@ -448,14 +486,20 @@ def register_handlers(app: App):
             finally:
                 loop.close()
 
+        # Store confirm result in history so follow-ups have context
         if result:
+            _append_history(slack_user_id, "assistant", result)
             say(result)
         else:
+            _append_history(slack_user_id, "assistant", "Time entries logged successfully!")
+            _conversation_history.pop(slack_user_id, None)
             say("Time entries logged successfully!")
 
     @app.action("cancel_log")
     def handle_cancel(ack, body, say):
         ack()
+        slack_user_id = body["user"]["id"]
+        _conversation_history.pop(slack_user_id, None)
         try:
             channel = body["channel"]["id"]
             ts = body["message"]["ts"]

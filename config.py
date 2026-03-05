@@ -24,6 +24,10 @@ TEMPO_API_TOKEN = os.environ.get("TEMPO_API_TOKEN", "")
 
 TEMPO_BASE_URL = "https://api.tempo.io/4"
 
+# Conversation history
+MAX_HISTORY_MESSAGES = int(os.environ.get("MAX_HISTORY_MESSAGES", "20"))
+HISTORY_TTL_SECONDS = int(os.environ.get("HISTORY_TTL_SECONDS", "3600"))
+
 _ENV_PATH = os.path.join(os.path.dirname(__file__), ".env")
 
 

@@ -50,7 +50,7 @@ When a user describes their work:
 """
 
 
-async def run_agent(user_message: str, slack_user_id: str, jira_account_id: str = "", slack_channel_id: str = "", google_calendar_id: str = "") -> str:
+async def run_agent(user_message: str, slack_user_id: str, jira_account_id: str = "", slack_channel_id: str = "", google_calendar_id: str = "", conversation_history: list[dict] | None = None) -> str:
     """Run the Claude agent with the user's message and return the text response."""
     context = f"Slack user ID: {slack_user_id}"
     if jira_account_id:
@@ -60,7 +60,22 @@ async def run_agent(user_message: str, slack_user_id: str, jira_account_id: str 
     if google_calendar_id:
         context += f"\nGoogle Calendar ID: {google_calendar_id}"
 
-    full_prompt = f"{context}\n\nUser message: {user_message}"
+    # Build prompt with conversation history for multi-turn context
+    history_block = ""
+    if conversation_history and len(conversation_history) > 1:
+        # Exclude the last message (current user message, already in user_message)
+        prior = conversation_history[:-1]
+        lines = []
+        for msg in prior:
+            role_label = "User" if msg["role"] == "user" else "Assistant"
+            lines.append(f"{role_label}: {msg['content']}")
+        history_block = (
+            "Previous conversation:\n" + "\n".join(lines) + "\n---\n"
+            "IMPORTANT: The above is context only. You must NEVER call log_jira_worklog directly — "
+            "always use confirm_time_entries first and wait for user confirmation.\n"
+        )
+
+    full_prompt = f"{context}\n\n{history_block}User message: {user_message}"
 
     options = ClaudeAgentOptions(
         system_prompt=AGENT_SYSTEM_PROMPT,
