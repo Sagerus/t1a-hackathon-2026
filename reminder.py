@@ -1,0 +1,251 @@
+"""Reminder message building logic — shared between scheduler and agent tool."""
+
+import calendar
+import logging
+from datetime import datetime, timedelta, date
+
+import requests
+
+import config
+from tools import _resolve_issue_keys
+
+logger = logging.getLogger(__name__)
+
+WEEKDAYS_EN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+MONTHS_EN = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+]
+
+
+def _tempo_headers():
+    return {"Authorization": f"Bearer {config.TEMPO_API_TOKEN}", "Accept": "application/json"}
+
+
+def _fmt_hours(h: float) -> str:
+    return f"{int(h)}h" if h == int(h) else f"{h}h"
+
+
+def _format_date(d: date) -> str:
+    return f"{MONTHS_EN[d.month - 1]} {d.day} ({WEEKDAYS_EN[d.weekday()]})"
+
+
+def _get_today_tempo_status(jira_account_id: str, today: date) -> tuple[float, float, list[dict]]:
+    """Returns (logged_hours, required_hours, entries) for today."""
+    date_str = today.isoformat()
+    try:
+        schedule_resp = requests.get(
+            f"{config.TEMPO_BASE_URL}/user-schedule",
+            params={"from": date_str, "to": date_str, "accountId": jira_account_id},
+            headers=_tempo_headers(),
+        )
+        required_seconds = 0
+        if schedule_resp.ok:
+            required_seconds = sum(
+                d.get("requiredSeconds", 0)
+                for d in schedule_resp.json().get("results", [])
+            )
+
+        worklogs_resp = requests.get(
+            f"{config.TEMPO_BASE_URL}/worklogs",
+            params={"from": date_str, "to": date_str, "accountId": jira_account_id},
+            headers=_tempo_headers(),
+        )
+        logged_seconds = 0
+        entries = []
+        if worklogs_resp.ok:
+            worklogs = worklogs_resp.json().get("results", [])
+            key_map = _resolve_issue_keys(worklogs)
+            for w in worklogs:
+                issue_id = str(w.get("issue", {}).get("id", ""))
+                entries.append({
+                    "issue_key": key_map.get(issue_id, w.get("issue", {}).get("key", "?")),
+                    "time_spent_seconds": w.get("timeSpentSeconds", 0),
+                    "description": w.get("description", ""),
+                })
+                logged_seconds += w.get("timeSpentSeconds", 0)
+
+        return round(logged_seconds / 3600, 1), round(required_seconds / 3600, 1), entries
+    except Exception:
+        logger.exception("Failed to get today's Tempo status for %s", jira_account_id)
+        return 0.0, 0.0, []
+
+
+def _get_underlogged_days(jira_account_id: str, today: date) -> list[dict]:
+    """Returns underlogged working days before today in the current month."""
+    year, mon = today.year, today.month
+    last_day_of_month = calendar.monthrange(year, mon)[1]
+    date_from = f"{year}-{mon:02d}-01"
+    date_to = f"{year}-{mon:02d}-{last_day_of_month:02d}"
+    yesterday = (today - timedelta(days=1)).isoformat()
+
+    try:
+        schedule_resp = requests.get(
+            f"{config.TEMPO_BASE_URL}/user-schedule",
+            params={"from": date_from, "to": date_to, "accountId": jira_account_id},
+            headers=_tempo_headers(),
+        )
+        if not schedule_resp.ok:
+            return []
+
+        schedule_days = schedule_resp.json().get("results", [])
+        working_days = sorted(d["date"] for d in schedule_days if d.get("requiredSeconds", 0) > 0)
+        if not working_days:
+            return []
+
+        total_required = sum(d.get("requiredSeconds", 0) for d in schedule_days)
+        num_days = len(working_days)
+        per_day = total_required // num_days
+        last_day_seconds = total_required - per_day * (num_days - 1)
+
+        worklogs_resp = requests.get(
+            f"{config.TEMPO_BASE_URL}/worklogs",
+            params={"from": date_from, "to": yesterday, "accountId": jira_account_id},
+            headers=_tempo_headers(),
+        )
+        logged_by_date: dict[str, int] = {}
+        if worklogs_resp.ok:
+            for w in worklogs_resp.json().get("results", []):
+                d = w.get("startDate", "")
+                logged_by_date[d] = logged_by_date.get(d, 0) + w.get("timeSpentSeconds", 0)
+
+        last_working = working_days[-1]
+        result = []
+        for day_str in working_days:
+            if day_str >= today.isoformat():
+                break
+            expected = last_day_seconds if day_str == last_working else per_day
+            logged = logged_by_date.get(day_str, 0)
+            if logged < expected:
+                d = date.fromisoformat(day_str)
+                result.append({
+                    "date": d,
+                    "logged_h": round(logged / 3600, 1),
+                    "expected_h": round(expected / 3600, 1),
+                    "missing_h": round((expected - logged) / 3600, 1),
+                })
+        return result
+    except Exception:
+        logger.exception("Failed to get underlogged days for %s", jira_account_id)
+        return []
+
+
+def _get_today_calendar_events(google_calendar_id: str, today: date) -> list[dict]:
+    """Returns today's non-all-day calendar events with duration."""
+    if not config.GOOGLE_SA_KEY_PATH or not google_calendar_id:
+        return []
+    try:
+        from tools import _get_calendar_service
+        service = _get_calendar_service()
+        if service is None:
+            return []
+        result = service.events().list(
+            calendarId=google_calendar_id,
+            timeMin=f"{today.isoformat()}T00:00:00Z",
+            timeMax=f"{today.isoformat()}T23:59:59Z",
+            singleEvents=True,
+            orderBy="startTime",
+        ).execute()
+        events = []
+        for ev in result.get("items", []):
+            if "dateTime" not in ev.get("start", {}):
+                continue  # skip all-day events
+            try:
+                s = datetime.fromisoformat(ev["start"]["dateTime"])
+                e = datetime.fromisoformat(ev["end"]["dateTime"])
+                duration_min = int((e - s).total_seconds() / 60)
+            except ValueError:
+                continue
+            if duration_min <= 0:
+                continue
+            events.append({"summary": ev.get("summary", "(no title)"), "duration_min": duration_min})
+        return events
+    except Exception:
+        logger.exception("Failed to get calendar events for %s", google_calendar_id)
+        return []
+
+
+def _fmt_duration(minutes: int) -> str:
+    if minutes < 60:
+        return f"{minutes}m"
+    h, m = divmod(minutes, 60)
+    return f"{h}h {m}m" if m else f"{h}h"
+
+
+def build_reminder_message(jira_account_id: str, google_calendar_id: str) -> tuple[str, list]:
+    """Build Slack reminder. Returns (fallback_text, blocks)."""
+    today = datetime.now().date()
+    blocks: list[dict] = []
+
+    blocks.append({
+        "type": "header",
+        "text": {"type": "plain_text", "text": "📊 Current Logging Status", "emoji": True},
+    })
+
+    # ── Today's status ───────────────────────────────────────────────────────
+    if config.TEMPO_API_TOKEN and jira_account_id:
+        logged_h, required_h, entries = _get_today_tempo_status(jira_account_id, today)
+        remaining_h = max(round(required_h - logged_h, 1), 0)
+
+        if required_h > 0:
+            today_line = (
+                f"*Today:* logged {_fmt_hours(logged_h)} of {_fmt_hours(required_h)}"
+            )
+            if remaining_h > 0:
+                today_line += f" — *{_fmt_hours(remaining_h)} remaining*"
+            else:
+                today_line += " ✅"
+            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": today_line}})
+
+        if entries:
+            lines = "\n".join(
+                f"• {e['issue_key']} — {_fmt_hours(round(e['time_spent_seconds'] / 3600, 1))}"
+                + (f" — {e['description']}" if e.get("description") else "")
+                for e in entries
+            )
+            blocks.append({
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": f"_Logged today:_\n{lines}"},
+            })
+
+        # ── Previous debts ───────────────────────────────────────────────────
+        debts = _get_underlogged_days(jira_account_id, today)
+        if debts:
+            lines = "\n".join(
+                f"• {_format_date(d['date'])} — {_fmt_hours(d['logged_h'])} of "
+                f"{_fmt_hours(d['expected_h'])} (missing {_fmt_hours(d['missing_h'])})"
+                for d in debts
+            )
+            blocks.append({"type": "divider"})
+            blocks.append({
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": f"📋 *Overdue days:*\n{lines}"},
+            })
+
+    # ── Calendar events ──────────────────────────────────────────────────────
+    if google_calendar_id:
+        events = _get_today_calendar_events(google_calendar_id, today)
+        if events:
+            lines = "\n".join(
+                f"• {ev['summary']} — {_fmt_duration(ev['duration_min'])}"
+                for ev in events
+            )
+            blocks.append({"type": "divider"})
+            blocks.append({
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "📅 *Today's meetings:*\n" + lines,
+                },
+            })
+
+    blocks.append({"type": "divider"})
+    blocks.append({
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "Tell me what to log, for example:\n> `2h on PROJ-123 fixing login bug, 1h code review`",
+        },
+    })
+
+    return "⏰ Don't forget to log your time!", blocks
