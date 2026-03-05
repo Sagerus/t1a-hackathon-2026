@@ -86,17 +86,11 @@ async def log_jira_worklog(args):
 
 # We store a reference to the Slack client, set at startup from app.py
 _slack_client = None
-_current_channel = None
 
 
 def set_slack_client(client):
     global _slack_client
     _slack_client = client
-
-
-def set_current_channel(channel: str):
-    global _current_channel
-    _current_channel = channel
 
 
 @tool(

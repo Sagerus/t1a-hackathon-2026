@@ -1,4 +1,6 @@
+import logging
 import os
+import re
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -60,5 +62,4 @@ def set_jira_email_override(slack_user_id: str, email: str) -> None:
         with open(_ENV_PATH, "w") as f:
             f.write(content)
     except Exception as e:
-        import logging
         logging.getLogger(__name__).warning("Could not write to .env: %s", e)

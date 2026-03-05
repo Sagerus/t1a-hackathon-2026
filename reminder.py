@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, date
 import requests
 
 import config
+from tools import _resolve_issue_keys
 
 logger = logging.getLogger(__name__)
 
@@ -27,26 +28,6 @@ def _fmt_hours(h: float) -> str:
 
 def _format_date(d: date) -> str:
     return f"{MONTHS_EN[d.month - 1]} {d.day} ({WEEKDAYS_EN[d.weekday()]})"
-
-
-def _resolve_issue_keys(worklogs: list) -> dict:
-    """Fetch issue keys via each worklog's issue.self URL. Returns {issue_id: issue_key}."""
-    cache: dict[str, str] = {}
-    for w in worklogs:
-        issue = w.get("issue", {})
-        issue_id = str(issue.get("id", ""))
-        self_url = issue.get("self", "")
-        if not issue_id or issue_id in cache or not self_url:
-            continue
-        resp = requests.get(
-            self_url,
-            auth=(config.JIRA_USERNAME, config.JIRA_API_TOKEN),
-            headers={"Accept": "application/json"},
-            params={"fields": "key"},
-        )
-        if resp.ok:
-            cache[issue_id] = resp.json().get("key", "")
-    return cache
 
 
 def _get_today_tempo_status(jira_account_id: str, today: date) -> tuple[float, float, list[dict]]:

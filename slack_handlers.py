@@ -15,6 +15,18 @@ import config
 
 logger = logging.getLogger(__name__)
 
+
+def _run_async(coro):
+    try:
+        return asyncio.get_event_loop().run_until_complete(coro)
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(coro)
+        finally:
+            loop.close()
+
+
 # In-memory onboarding state per user
 # values: "awaiting_email" | "awaiting_reminder" | "awaiting_calendar"
 _onboarding_state: dict[str, str] = {}
@@ -379,11 +391,6 @@ def register_handlers(app: App):
             _handle_set_calendar(text, slack_user_id, say)
             return
 
-        # Handle calendar command (legacy)
-        if text.lower().startswith("calendar "):
-            _handle_calendar(text, slack_user_id, say)
-            return
-
         # Look up user's Jira account, auto-register if not found
         user = get_user(slack_user_id)
         if not user:
@@ -420,18 +427,9 @@ def register_handlers(app: App):
         history = _get_history(slack_user_id)
 
         # Run the agent (blocking in a thread since Bolt uses sync handlers)
-        try:
-            result = asyncio.get_event_loop().run_until_complete(
-                run_agent(text, slack_user_id, jira_account_id, slack_channel_id, google_calendar_id, conversation_history=history)
-            )
-        except RuntimeError:
-            loop = asyncio.new_event_loop()
-            try:
-                result = loop.run_until_complete(
-                    run_agent(text, slack_user_id, jira_account_id, slack_channel_id, google_calendar_id, conversation_history=history)
-                )
-            finally:
-                loop.close()
+        result = _run_async(
+            run_agent(text, slack_user_id, jira_account_id, slack_channel_id, google_calendar_id, conversation_history=history)
+        )
 
         # Store agent response in history
         if result:
@@ -473,18 +471,9 @@ def register_handlers(app: App):
         except Exception:
             logger.exception("Failed to update confirmation message")
 
-        try:
-            result = asyncio.get_event_loop().run_until_complete(
-                run_agent_confirm(entries_json, slack_user_id, jira_account_id, channel)
-            )
-        except RuntimeError:
-            loop = asyncio.new_event_loop()
-            try:
-                result = loop.run_until_complete(
-                    run_agent_confirm(entries_json, slack_user_id, jira_account_id, channel)
-                )
-            finally:
-                loop.close()
+        result = _run_async(
+            run_agent_confirm(entries_json, slack_user_id, jira_account_id, channel)
+        )
 
         # Store confirm result in history so follow-ups have context
         if result:
@@ -549,23 +538,6 @@ def _handle_register(text: str, slack_user_id: str, say):
 
     upsert_user(slack_user_id, jira_account_id, display_name)
     say(f"Registered! Jira account `{jira_account_id}` linked to your Slack account.")
-
-
-def _handle_calendar(text: str, slack_user_id: str, say):
-    """Legacy calendar command."""
-    user = get_user(slack_user_id)
-    if not user:
-        say("You need to register first. Use: `set-jira <your-jira-email>`")
-        return
-
-    parts = text.strip().split(maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip():
-        say("Usage: `calendar <your-google-calendar-email>`")
-        return
-
-    calendar_id = _extract_email(parts[1])
-    update_user_calendar(slack_user_id, calendar_id)
-    say(f"Google Calendar linked: `{calendar_id}`\nMake sure you've shared this calendar with the service account email.")
 
 
 def _handle_reminder(text: str, slack_user_id: str, say):
