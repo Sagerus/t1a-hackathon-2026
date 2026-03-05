@@ -20,7 +20,7 @@ No test suite or linter is configured.
 
 ## Required Environment Variables (.env)
 
-`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `ANTHROPIC_API_KEY`, `JIRA_URL`, `JIRA_USERNAME`, `JIRA_API_TOKEN`. Optional: `REMINDER_HOUR` (default 9), `REMINDER_MINUTE` (default 0).
+`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `ANTHROPIC_API_KEY`, `JIRA_URL`, `JIRA_USERNAME`, `JIRA_API_TOKEN`. Optional: `REMINDER_HOUR` (default 9), `REMINDER_MINUTE` (default 0), `TEMPO_API_TOKEN` (Tempo Cloud API token for worklog queries), `GOOGLE_SA_KEY_PATH`.
 
 ## Architecture
 
